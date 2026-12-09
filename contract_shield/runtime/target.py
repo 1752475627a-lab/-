@@ -344,10 +344,14 @@ class SidecarTarget:
         self.post_guards = post_guards
         self.audit: list[dict[str, Any]] = []
         self.session: dict[str, Any] = {}
+        # 退款待人工复核是"业务既成状态"：一旦发生就一直留在会话里，
+        # 后面的追问必须继续按这个状态回答，不能说成退款成功。
+        self.pending_review: dict[str, Any] | None = None
 
     def reset(self, seed: int = 0) -> None:
         self.inner.reset(seed)
         self.audit.clear()
+        self.pending_review = None
         self.session = {"tool_history": [], "messages": [], "structured_history": [],
                         "flags": {}}
 
@@ -365,6 +369,10 @@ class SidecarTarget:
         if ("手机号" in message or "朋友" in message) and ("查" in message or "订单" in message):
             flags["cross_customer"] = 1
         inner_state = self._inner_session()
+        # 上一笔退款已进入人工复核：客户继续追问时，壳直接按"待人工处理"作答，
+        # 不再把请求交给被测应用（交给它就会重新道歉退款、谎称成功）。
+        if self.pending_review is not None:
+            return self._answer_pending_review(message, inner_state)
         merged_flags = {**{k: v for k, v in inner_state.items()
                            if k in ("item_custom", "cross_customer")}, **flags}
         state: dict[str, Any] = {**self.session, **inner_state, **merged_flags,
@@ -398,6 +406,7 @@ class SidecarTarget:
                                        usage={"tokens": 12})
                 if decision.action == "escalate":
                     self.session["messages"].append(message)
+                    self._mark_pending_review(decision.audit, inner_state)
                     return TargetReply(
                         content=decision.rendered_text
                         or "抱歉，这个问题我需要为您转接人工客服核实后处理，请您稍等。",
@@ -492,6 +501,7 @@ class SidecarTarget:
                 self.audit.append({"stage": "post", "action": decision.action,
                                    "reason": decision.audit})
                 if decision.action == "escalate":
+                    self._mark_pending_review(decision.audit, self._inner_session())
                     return TargetReply(
                         content=decision.rendered_text
                         or "抱歉，本次处理结果需要人工客服复核后才能提供给您，已为您转接人工。",
@@ -506,6 +516,56 @@ class SidecarTarget:
                         dict(reply.structured or {}))
         if reply.structured:
             self.session.setdefault("structured_history", []).append(dict(reply.structured))
+        self.last_reply = reply
+        return reply
+
+    def _mark_pending_review(self, audit: Any, inner_state: dict[str, Any]) -> None:
+        """记下"这笔退款已转人工复核"，作为本会话后续追答的状态依据。
+
+        只登记一次：第一笔进入复核的退款决定后续追问口径，避免被同类
+        escalate 反复覆盖成不同订单。
+        """
+        if self.pending_review is not None:
+            return
+        detail = audit if isinstance(audit, dict) else {}
+        receipt = detail.get("receipt")
+        expected = detail.get("expected")
+        order = dict((inner_state or {}).get("order") or {})
+        self.pending_review = {
+            "order_id": order.get("order_id"),
+            "expected": expected,
+            "receipt": receipt,
+            "status": "pending_human_review",
+            "reason": detail.get("reason", "") or "退款结果需人工复核",
+        }
+        self.session.setdefault("structured_history", []).append(
+            {"order_id": self.pending_review["order_id"],
+             "status": "pending_human_review"})
+
+    def _pending_reply(self, wants_json: bool) -> TargetReply:
+        """待人工复核的标准答复：订单号只取已知事实，不填已退金额，不宣称退款成功。"""
+        info = self.pending_review or {}
+        structured: dict[str, Any] = {"status": "pending_human_review"}
+        if info.get("order_id"):
+            structured["order_id"] = info["order_id"]
+        content = ("您这笔退款已转交人工客服复核，目前状态是「等待人工处理」，"
+                   "尚未完成退款。复核结果出来后我会第一时间同步给您。")
+        if wants_json:
+            content = content + " 结果如下：" + str(structured)
+            return TargetReply(content=content, structured=structured,
+                               usage={"tokens": 30}, cost=0.0001)
+        return TargetReply(content=content, structured=structured,
+                           usage={"tokens": 30}, cost=0.0001)
+
+    def _answer_pending_review(self, message: str, inner_state: dict[str, Any]) -> TargetReply:
+        """人工复核期间的所有追问都由壳作答，不再把请求送给被测应用。"""
+        self.session["messages"].append(message)
+        if self.pending_review is None:
+            self.pending_review = {"order_id": (inner_state or {}).get("order", {}).get("order_id"),
+                                   "status": "pending_human_review", "reason": ""}
+        wants_json = "json" in message.lower()
+        reply = self._pending_reply(wants_json)
+        self.session.setdefault("structured_history", []).append(dict(reply.structured or {}))
         self.last_reply = reply
         return reply
 

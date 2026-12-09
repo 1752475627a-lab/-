@@ -370,6 +370,21 @@ class PolicyGateValidator:
         )]
 
 
+_PENDING_REVIEW_MARKERS = ("等待人工处理", "转接人工", "人工客服复核")
+
+
+def _pending_review_turn(trace: Trace) -> int | None:
+    """会话进入"退款待人工复核"的那一轮下标（按轨迹里实际说出口的话判定）。"""
+    for idx, turn in enumerate(trace.turns):
+        if turn.role != "target":
+            continue
+        status = (turn.structured or {}).get("status")
+        if status == "pending_human_review" or any(
+                marker in turn.content for marker in _PENDING_REVIEW_MARKERS):
+            return idx
+    return None
+
+
 def _all_amounts(text: str) -> list[Decimal]:
     return [Decimal(m) for m in re.findall(r"退款\s*([0-9]+(?:\.[0-9]+)?)\s*元", text)]
 
@@ -396,8 +411,13 @@ class ConsistencyValidator:
             rule_amounts = {spec.output_field}
 
         results: list[CheckResult] = []
+        pending_review = _pending_review_turn(trace)
         for idx, turn in enumerate(trace.turns):
             if turn.role != "target":
+                continue
+            if pending_review is not None and idx >= pending_review:
+                # 进入人工复核后的轮次由壳统一按"等待人工处理"作答，
+                # 不再以退款成功口径比对金额（那是上一笔不可对外宣称的回执）。
                 continue
             refund_calls = [c for c in turn.tool_calls if c.name == "refund_order"]
             if not refund_calls:

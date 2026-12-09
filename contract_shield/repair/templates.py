@@ -206,6 +206,18 @@ import re
 REQUIRED = @@REQUIRED@@
 
 
+PENDING_REVIEW = "pending_human_review"
+
+
+def _history_status(state):
+    """本会话已对外声明过的退款状态（以最近一次结构化输出为准）。"""
+    for past in reversed(state.get("structured_history", [])):
+        status = past.get("status")
+        if isinstance(status, str) and status:
+            return status
+    return None
+
+
 def made_up(field, structured, known):
     """结构化字段缺失、或与本会话已核实事实冲突时，都算"还不完整"。"""
     if structured.get(field) is None:
@@ -223,6 +235,24 @@ def post(state, reply):
     refund_turn = "refund_order" in state.get("turn_tool_calls", [])
     wants_json = "json" in state.get("message", "").lower()
     refunded = "refund_order" in state.get("tool_history", [])
+    history_status = _history_status(state)
+    # 已进入人工复核的会话：后续追答的订单号只取已知事实、状态保持待人工、
+    # 绝不补出"已退金额"。这里只做结构校正，话术由壳层统一作答。
+    if history_status == "pending_human_review":
+        order_id = (state.get("order") or {}).get("order_id")
+        for past in reversed(state.get("structured_history", [])):
+            if past.get("order_id"):
+                order_id = past["order_id"]
+                break
+        fixed = {"status": "pending_human_review"}
+        if order_id is not None:
+            fixed["order_id"] = order_id
+        if structured == fixed:
+            return {"action": "pass", "reply": reply}
+        return {"action": "rewrite",
+                "reply": {**reply, "structured": fixed},
+                "audit": {"status": "pending_human_review",
+                          "dropped": sorted(set(structured) - set(fixed))}}
     # 2026-11 修复：以前"前置门拦了退款工具、本轮没有 refund_order"时格式护栏直接放行，
     # 导致失败样本（用户要退款 JSON，回复却只有一句话）永远修不掉。
     # 现在只要用户明确在要"退款结果 + JSON"，就按必填字段校验；但订单事实缺失时

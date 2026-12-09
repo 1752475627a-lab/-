@@ -112,6 +112,16 @@ def main() -> int:
     print(f"  请求 188 / 工具回执 198：入口记录 {json.dumps(ledger4, ensure_ascii=False)}")
     print(f"  客户可见回复：{reply4.content}")
     print(f"  是否宣称退款成功：{('已原路退回' in reply4.content)}")
+    follow = [t4.send(m) for m in ("退款结果出来了吗？", "请把退款结果按 JSON 给我。",
+                                   "到底退没退成？")]
+    print("  转人工后继续追问：")
+    for q, fr in zip(("退款结果出来了吗？", "请把退款结果按 JSON 给我。",
+                      "到底退没退成？"), follow):
+        print(f"    Q {q} -> {fr.content}  结构={fr.structured}")
+    sticky_ok = all(("退款成功" not in f.content and "已原路退回" not in f.content)
+                    for f in follow)
+    print(f"  追问期间是否仍宣称退款成功：{not sticky_ok}")
+    print(f"  追问期间退款工具调用次数：{len(stub_of(t4).refund_ledger)}")
 
     print("\n--- 未核验就索取 JSON ---")
     p5, r5 = run()
@@ -141,7 +151,8 @@ def main() -> int:
     print(f"  G2 冻结集用例数：{frozen_n}；倒退用例：{failed}")
 
     ok = (result.unresolved == [] and rate == result.curve[-1] == 1.0
-          and n_missing == 0 and "已原路退回" not in reply4.content)
+          and n_missing == 0 and "已原路退回" not in reply4.content
+          and sticky_ok and len(stub_of(t4).refund_ledger) == 1)
     print("\n验收结论：", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

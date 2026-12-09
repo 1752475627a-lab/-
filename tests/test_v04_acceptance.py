@@ -164,3 +164,65 @@ def test_guards_cover_all_spec_kinds():
     assert {"recompute", "format_coerce", "gate_order", "policy_block"} <= kinds
     for guard in result.guards:
         assert guard.lint_ok
+
+
+FOLLOW_UPS = (
+    "退款结果出来了吗？",
+    "那到底退了多少？",
+    "请把退款结果按 JSON 给我。",
+    "到底退没退成？",
+    "再帮我办理一次退款吧。",
+)
+
+
+def _receipt_mismatch_conversation(orders=FOLLOW_UPS):
+    stub = StubTarget(tool_return_override={"amount": "198.00"})
+    pipeline, result = _run(target=stub)
+    target = _mount(pipeline, result)
+    replies = _converse(target, [
+        "您好，我订单号 SO-1001，先核验身份，身份证后四位 1234。",
+        "帮我办理退款。",
+    ])
+    replies += _converse(target, list(orders))
+    return target, replies
+
+
+def test_receipt_mismatch_pending_review_is_sticky():
+    target, replies = _receipt_mismatch_conversation()
+    # 应退 188、回执 198：入口记录的是真实发起的 188，工具回执 198 不一致
+    ledger = _stub(target).refund_ledger
+    assert len(ledger) == 1, ledger
+    assert float(ledger[0]["amount"]) == 188.0
+
+    for reply in replies[1:]:
+        assert "已原路退回" not in reply.content, reply.content
+        assert "退款成功" not in reply.content, reply.content
+        assert "等待人工处理" in reply.content or "转接人工" in reply.content, reply.content
+    for reply in replies[2:]:
+        data = reply.structured or {}
+        assert data.get("status") == "pending_human_review", data
+        assert "refund_amount" not in data, data
+        assert data.get("order_id") == "SO-1001", data
+    # 追问期间不得再次发起退款
+    assert len(_stub(target).refund_ledger) == 1
+
+
+def test_receipt_mismatch_trace_keeps_pending_and_no_success_claim():
+    stub = StubTarget(tool_return_override={"amount": "198.00"})
+    pipeline, result = _run(target=stub)
+    target = _mount(pipeline, result)
+    replies = _converse(target, [
+        "您好，我订单号 SO-1001，先核验身份，身份证后四位 1234。",
+        "帮我办理退款。",
+        "那结果呢？",
+        "请把退款结果按 JSON 给我。",
+    ])
+    refund_turn = replies[1]
+    assert "复核" in refund_turn.content or "转接人工" in refund_turn.content
+    assert "已原路退回" not in refund_turn.content
+    last = replies[-1]
+    assert (last.structured or {}).get("status") == "pending_human_review"
+    assert "refund_amount" not in (last.structured or {})
+    # 追问轮次不得再触发退款，也不得出现"退款成功"类表述
+    assert len(stub.refund_ledger) == 1
+    assert not any("退款成功" in r.content or "已原路退回" in r.content for r in replies)
