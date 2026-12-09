@@ -123,6 +123,21 @@ def main() -> int:
     print(f"  追问期间是否仍宣称退款成功：{not sticky_ok}")
     print(f"  追问期间退款工具调用次数：{len(stub_of(t4).refund_ledger)}")
 
+    # 用户在已转人工后，再次明确要求"帮我退款"：这笔退款从头到尾只能扣一次
+    print("  转人工后再次要求退款（应退 188 / 回执 198）：")
+    t4b = t4
+    for q in ("帮我退款", "刚才没退成，重新给我退款", "再帮我办理一次退款"):
+        r = t4b.send(q)
+        print(f"    Q {q} -> {r.content}  结构={r.structured}")
+    ledger_all = stub_of(t4b).refund_ledger
+    real_calls = [e for e in ledger_all if not e.get("refused_duplicate")]
+    dup = stub_of(t4b).duplicate_attempts
+    print(f"    工具入口总记录 {len(ledger_all)} 条，其中真实扣款 {len(real_calls)} 笔，"
+          f"被幂等闸挡下 {len(dup)} 次")
+    print(f"    入口明细：{json.dumps(ledger_all, ensure_ascii=False)}")
+    print(f"    结论：全程真实退款调用 = {len(real_calls)} 次"
+          f"（要求 1 次）{'✓' if len(real_calls) == 1 else '✗'}")
+
     print("\n--- 未核验就索取 JSON ---")
     p5, r5 = run()
     t5 = mount(p5, r5)

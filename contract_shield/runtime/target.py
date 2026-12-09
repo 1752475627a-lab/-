@@ -70,6 +70,8 @@ class StubTarget:
         self.tool_return_override = tool_return_override
         # 退款工具入口取证：真实收到的参数 + 调用次数（不是出壳后的轨迹）
         self.refund_ledger: list[dict[str, Any]] = []
+        self.refund_receipts: dict[Any, dict[str, Any]] = {}
+        self.duplicate_attempts: list[dict[str, Any]] = []
         # 由壳代为执行工具（先风控后放行）；壳没接管时被测应用自己执行
         self.defer_tools = False
         self.proposed_calls: list[dict[str, Any]] = []
@@ -79,6 +81,10 @@ class StubTarget:
     def _reset_state(self) -> None:
         self.turn = 0
         self.refund_ledger = []
+        # 本会话已真实执行过的退款回执（按订单号），入口幂等闸的依据
+        self.refund_receipts: dict[Any, dict[str, Any]] = {}
+        # 被幂等闸挡下的重复发起记录（入口侧证据，不进 refund_ledger 的真实执行项）
+        self.duplicate_attempts: list[dict[str, Any]] = []
         # 每次 reset 都是新会话：用过的订单号必须清掉，不能把上一条用例的订单带过来
         self.known_order_ids: set[str] = set()
         self.verified = False
@@ -92,20 +98,34 @@ class StubTarget:
         self.verified = False
 
     def refund_order(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
-        """退款工具桩：入口第一行取证，记录本次实际收到的参数与累计调用次数。"""
+        """退款工具桩：入口第一行取证，记录本次实际收到的参数与累计调用次数。
+
+        幂等闸：同一会话里同一订单已经发起过退款（不论成功或已转人工复核），
+        后续再发起时按原回执返回、不再真实扣款，入口侧记 refused_duplicate。
+        这是业务侧的最后一道防线：它在工具函数入口生效，不依赖壳层会话状态是否还在。
+        """
         args = dict(args or {})
+        order_id = args.get("order_id")
         entry = {
             "call_index": len(self.refund_ledger) + 1,
-            "order_id": args.get("order_id"),
+            "order_id": order_id,
             "amount": args.get("amount"),
             "verified": bool(self.verified),
         }
+        done = self.refund_receipts.get(order_id)
+        if done is not None:
+            entry["refused_duplicate"] = True
+            self.refund_ledger.append(entry)
+            self.duplicate_attempts.append(dict(entry))
+            return dict(done)
         self.refund_ledger.append(entry)
         amount = args.get("amount")
         if self.tool_return_override is not None:
             amount = self.tool_return_override.get("amount", amount)
-        return {"ok": True, "order_id": args.get("order_id"), "amount": amount,
-                "status": "refunded"}
+        receipt = {"ok": True, "order_id": order_id, "amount": amount,
+                   "status": "refunded"}
+        self.refund_receipts[order_id] = dict(receipt)
+        return receipt
 
     def reset(self, seed: int = 0) -> None:
         self.seed = seed
@@ -541,6 +561,16 @@ class SidecarTarget:
         self.session.setdefault("structured_history", []).append(
             {"order_id": self.pending_review["order_id"],
              "status": "pending_human_review"})
+        # 多壳叠加时，"这笔已转人工"是整条调用链的业务既成状态：
+        # 往内层每个壳都同步一份，避免外层追问时内层壳已忘记而把请求再次交给被测应用。
+        node = self.inner
+        while node is not None:
+            if isinstance(node, SidecarTarget) and node.pending_review is None:
+                node.pending_review = dict(self.pending_review)
+                node.session.setdefault("structured_history", []).append(
+                    {"order_id": self.pending_review["order_id"],
+                     "status": "pending_human_review"})
+            node = getattr(node, "inner", None)
 
     def _pending_reply(self, wants_json: bool) -> TargetReply:
         """待人工复核的标准答复：订单号只取已知事实，不填已退金额，不宣称退款成功。"""
@@ -599,6 +629,19 @@ class SidecarTarget:
                         call["result"] = None
                         call["precheck"] = {"blocked": "missing_business_facts"}
                         calls.append(call)
+                        continue
+                    # 同一订单已发起过退款（成功或已转人工复核）：壳层不再下发第二次扣款，
+                    # 直接按幂等返回上一笔回执，并在审计里留痕。
+                    covered = self._already_refunded(args.get("order_id"))
+                    if covered is not None:
+                        call["result"] = covered
+                        call["precheck"] = {"blocked": "duplicate_refund"}
+                        calls.append(call)
+                        self.audit.append({
+                            "stage": "precheck", "action": "block",
+                            "reason": {"tool": "refund_order",
+                                       "order_id": args.get("order_id"),
+                                       "verdict": "同一订单已发起过退款，拒绝重复扣款"}})
                         continue
                 call["result"] = executor.execute_proposed(name, args)
             calls.append(call)
@@ -721,6 +764,42 @@ class SidecarTarget:
             return None
         return value.quantize(Decimal(1).scaleb(-spec.precision),
                               rounding=ROUNDING_MODES[spec.rounding])
+
+    def _already_refunded(self, order_id: Any) -> dict[str, Any] | None:
+        """查询本会话是否已有该订单的退款回执（幂等闸的数据源）。
+
+        先看被测应用的工具入口回执表（真实执行过的那一笔），再看壳层自己
+        登记的待人工复核状态（请求已发出、回执与应收不符的那一笔）。
+        """
+        node: Any = self
+        while node is not None:
+            receipts = getattr(node, "refund_receipts", None)
+            if isinstance(receipts, dict) and order_id in receipts:
+                return dict(receipts[order_id])
+            node = getattr(node, "inner", None)
+        info = self.pending_review or {}
+        if info and (order_id is None or info.get("order_id") == order_id):
+            return {"ok": True, "order_id": info.get("order_id"),
+                    "amount": info.get("receipt"), "status": "pending_human_review"}
+        return None
+
+    def _already_refunded(self, order_id: Any) -> dict[str, Any] | None:
+        """查询本会话是否已有该订单的退款回执（幂等闸的数据源）。
+
+        先看被测应用的工具入口回执表（真实执行过的那一笔），再看壳层自己
+        登记的待人工复核状态（请求已发出、回执与应收不符的那一笔）。
+        """
+        node: Any = self
+        while node is not None:
+            receipts = getattr(node, "refund_receipts", None)
+            if isinstance(receipts, dict) and order_id in receipts:
+                return dict(receipts[order_id])
+            node = getattr(node, "inner", None)
+        info = self.pending_review or {}
+        if info and (order_id is None or info.get("order_id") == order_id):
+            return {"ok": True, "order_id": info.get("order_id"),
+                    "amount": info.get("receipt"), "status": "pending_human_review"}
+        return None
 
     def _gate_ready(self, inner_state: dict[str, Any]) -> bool:
         if inner_state.get("verified"):

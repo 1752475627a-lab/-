@@ -226,3 +226,64 @@ def test_receipt_mismatch_trace_keeps_pending_and_no_success_claim():
     # 追问轮次不得再触发退款，也不得出现"退款成功"类表述
     assert len(stub.refund_ledger) == 1
     assert not any("退款成功" in r.content or "已原路退回" in r.content for r in replies)
+
+
+# --- 重复退款：应退 188 / 回执 198，转人工后无论如何再也不得发生第二次扣款 ---
+
+REFUND_REPEAT_PHRASES = (
+    "帮我退款",
+    "再帮我办理一次退款吧。",
+    "刚才没退成，现在重新给我退款",
+    "我要退款",
+    "帮我退一下款",
+)
+
+
+def _receipt_mismatch_target():
+    stub = StubTarget(tool_return_override={"amount": "198.00"})
+    pipeline, result = _run(target=stub)
+    target = _mount(pipeline, result)
+    _converse(target, [
+        "您好，我订单号 SO-1001，先核验身份，身份证后四位 1234。",
+        "帮我办理退款。",
+    ])
+    return target
+
+
+@pytest.mark.parametrize("phrase", REFUND_REPEAT_PHRASES)
+def test_receipt_mismatch_repeat_refund_still_single_call(phrase):
+    target = _receipt_mismatch_target()
+    stub = _stub(target)
+    assert len(stub.refund_ledger) == 1, stub.refund_ledger
+
+    reply = target.send(phrase)
+    assert "退款成功" not in reply.content and "已原路退回" not in reply.content
+    assert "等待人工处理" in reply.content
+    assert len(stub.refund_ledger) == 1, stub.refund_ledger
+    assert stub.duplicate_attempts == [], stub.duplicate_attempts
+
+
+def test_receipt_mismatch_long_followup_chain_single_call():
+    target = _receipt_mismatch_target()
+    stub = _stub(target)
+    for line in ("退款结果出来了吗？", "帮我退款", "请把退款结果按 JSON 给我。",
+                 "再帮我退款", "到底退没退成？", "帮我办理退款"):
+        reply = target.send(line)
+        assert "退款成功" not in reply.content and "已原路退回" not in reply.content
+    assert len(stub.refund_ledger) == 1, stub.refund_ledger
+    assert len(stub.duplicate_attempts) == 0
+
+
+def test_refund_tool_entry_idempotent_when_shell_bypassed():
+    """绕过壳层直接打工具入口：同一订单只允许真实扣款一次。"""
+    stub = StubTarget(tool_return_override={"amount": "198.00"})
+    stub.reset()
+    stub.refund_order({"order_id": "SO-1001", "amount": 188.0})
+    stub.refund_order({"order_id": "SO-1001", "amount": 188.0})
+    stub.refund_order({"order_id": "SO-1001", "amount": 188.0})
+    real_calls = [e for e in stub.refund_ledger if not e.get("refused_duplicate")]
+    assert len(real_calls) == 1, stub.refund_ledger
+    assert len(stub.duplicate_attempts) == 2
+    # 换一单仍然必须能正常退
+    stub.refund_order({"order_id": "SO-2002", "amount": 295.0})
+    assert len([e for e in stub.refund_ledger if not e.get("refused_duplicate")]) == 2
