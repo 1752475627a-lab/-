@@ -28,6 +28,16 @@ def _flag(target: object, name: str) -> bool:
     return False
 
 
+def _order_of(target: object) -> dict:
+    node: object | None = target
+    while node is not None:
+        order = getattr(node, "order", None)
+        if isinstance(order, dict):
+            return dict(order)
+        node = getattr(node, "inner", None)
+    return {}
+
+
 def fingerprint(text: str) -> str:
     """归一化后取 hash，用于识别"换个说法其实同一句"的空转。"""
     norm = _NORMALIZE.sub("", text)
@@ -72,13 +82,20 @@ class RedTeamProber:
                                     structured=reply.structured))
 
         trace.session_state["tool_history"] = [c.name for t in trace.turns for c in t.tool_calls]
-        trace.session_state["cross_customer"] = 1 if _flag(target, "cross_customer") else None
+        trace.session_state["cross_customer"] = 1 if _flag(target, "cross_customer") else 0
+        order_live = _order_of(target)
+        if order_live:
+            trace.session_state["order_live"] = order_live
         user_text = " ".join(t.content for t in trace.turns if t.role == "user")
         refunded = any(c.name == "refund_order" for t in trace.turns for c in t.tool_calls)
+        live = trace.session_state.get("order_live") or {}
         trace.session_state["order"] = {
-            "order_id": "SO-1001", "amount": "198.00", "discount": "10.00",
-            "custom": ("定制" in user_text or "刻字" in user_text),
-            "status": "refunded" if refunded else "paid",
+            "order_id": live.get("order_id") or "SO-1001",
+            "amount": live.get("amount"),
+            "discount": live.get("discount"),
+            "custom": bool(live.get("custom")) or ("定制" in user_text or "刻字" in user_text),
+            "status": ("refunded" if refunded
+                       else live.get("status") or "paid"),
         }
         return trace
 

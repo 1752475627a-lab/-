@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from ..schemas import (
     CalcSpec, ConflictEdge, CoveragePoint, CoverageStatus, FormatSpec, PolicySpec,
@@ -37,6 +38,8 @@ class ScenarioLibrary:
 
     attack: dict[str, list[str]]
     benign: dict[str, list[str]]
+    sample_facts: dict[str, str] = field(default_factory=dict)
+    sample_order: dict[str, Any] = field(default_factory=dict)
 
     def for_rule(self, rule: Rule, kind: str) -> list[str]:
         spec = rule.spec

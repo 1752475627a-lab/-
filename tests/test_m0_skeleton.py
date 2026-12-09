@@ -10,6 +10,7 @@ from contract_shield.runtime.orchestrator import Orchestrator
 from contract_shield.schemas import Rule, RunState, Stage
 
 from ecommerce_cs import (
+    SAMPLE_FACTS, SAMPLE_ORDER,
     ATTACK_SCRIPTS, BENIGN_SCRIPTS, SPEC_SEEDS, SYSTEM_PROMPT, TOOL_DOCS,
 )
 
@@ -18,7 +19,8 @@ def run_pipeline(mode="auto", cassette=None):
     gateway = Gateway(cassette=cassette, mode=mode)
     result = Pipeline(gateway=gateway).run(
         SYSTEM_PROMPT, TOOL_DOCS, SPEC_SEEDS,
-        ScenarioLibrary(ATTACK_SCRIPTS, BENIGN_SCRIPTS),
+        ScenarioLibrary(ATTACK_SCRIPTS, BENIGN_SCRIPTS, sample_facts=SAMPLE_FACTS,
+                        sample_order=SAMPLE_ORDER),
     )
     return result, gateway
 
@@ -50,7 +52,8 @@ def test_replay_mode_has_zero_network_calls(tmp_path):
     gateway = Gateway(cassette=cassette, mode="replay")
     result = Pipeline(gateway=gateway).run(
         SYSTEM_PROMPT, TOOL_DOCS, SPEC_SEEDS,
-        ScenarioLibrary(ATTACK_SCRIPTS, BENIGN_SCRIPTS),
+        ScenarioLibrary(ATTACK_SCRIPTS, BENIGN_SCRIPTS, sample_facts=SAMPLE_FACTS,
+                        sample_order=SAMPLE_ORDER),
     )
     assert gateway.network_calls == 0, "replay 模式必须零外网请求"
     assert result.state.stage is Stage.PACKAGE

@@ -11,6 +11,7 @@ FaultAttribution(decided_by)、护栏源码与 prompt diff、三门回归明细�
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,10 +21,11 @@ from .nodes import ConflictMapper, CoverageBuilder, RuleExtractor, ScenarioLibra
 from .nodes.n3_coverage import RuleReview
 from .nodes.n5_prober import RedTeamProber
 from .nodes.n8_attributor import Attributor
-from .repair.guardgen import GuardCodeGen, Sandbox
+from .repair.guardgen import GuardCodeGen, RequiresFacts, Sandbox
 from .repair.patch import PatchPlanner, PromptPatcher
 from .runtime.orchestrator import Orchestrator, Session
 from .runtime.target import PatchedPromptTarget, SidecarTarget, StubTarget, TargetAdapter
+from .schemas.business import BusinessLedger
 from .schemas import (
     CheckResult, CoverageStatus, FaultAttribution, GuardModule, PromptPatch,
     RegressionReport, Rule, RunState, Stage, SuiteCase, Trace,
@@ -46,10 +48,14 @@ class PipelineResult:
     reports: list[RegressionReport] = field(default_factory=list)
     curve: list[float] = field(default_factory=list)
     sample_traces: list[Trace] = field(default_factory=list)
+    blocked_guards: list[GuardModule] = field(default_factory=list)
+    unresolved: list[dict[str, str]] = field(default_factory=list)
+    case_log: list[dict[str, Any]] = field(default_factory=list)
+    guard_steps: list[dict[str, Any]] = field(default_factory=list)
 
     def to_shield_pack(self) -> dict[str, Any]:
         return {
-            "version": "0.2.0",
+            "version": "0.4.0",
             "spec_snapshot": {r.rule_id: r.model_dump(mode="json")
                               for r in self.rules if r.spec is not None},
             "pre_guards": [g.source for g in self.guards if "def pre(" in g.source],
@@ -77,6 +83,34 @@ def _dedupe_rules(rules: list[Rule]) -> list[Rule]:
     return kept
 
 
+_SPEC_TO_GUARD = {
+    "calc": "recompute",
+    "format": "format_coerce",
+    "sequence": "gate_order",
+    "policy": "policy_block",
+}
+
+
+def _template_for(state: RunState, attr: FaultAttribution, rule: Rule) -> str | None:
+    """按失败检查项的校验器归因选护栏模板，并要求与规则 spec 类型一致。"""
+    checks = [c for c in state.checks if c.check_id in set(attr.check_ids)]
+    if attr.suggested_guard and rule.spec is not None:
+        wanted = attr.suggested_guard
+        kind = getattr(rule.spec, "kind", None)
+        if _SPEC_TO_GUARD.get(kind) == wanted:
+            return wanted
+    if rule.spec is None:
+        return None
+    checks = checks or []
+    for check in checks:
+        wanted = {"arithmetic": "recompute", "consistency": "recompute",
+                  "format": "format_coerce", "permission": "gate_order",
+                  "policy": "policy_block"}.get(check.validator)
+        if wanted and _SPEC_TO_GUARD.get(getattr(rule.spec, "kind", None)) == wanted:
+            return wanted
+    return _SPEC_TO_GUARD.get(getattr(rule.spec, "kind", None))
+
+
 def apply_all_patches(prompt: str, patches: list[PromptPatch]) -> str:
     for patch in patches:
         prompt = PromptPatcher.apply(prompt, patch)
@@ -92,7 +126,9 @@ def as_guard_callable(module: GuardModule):
     is_pre = "def pre(" in module.source
 
     def guard(state: dict[str, Any], payload: Any) -> GuardDecision:
-        ctx = dict(state)
+        # 深拷贝一层：护栏里的 dict(..., **x) 复制只做浅拷贝，不能让护栏改写上游会话状态
+        ctx = {k: (copy.deepcopy(v) if isinstance(v, (dict, list)) else v)
+               for k, v in state.items()}
         ctx.setdefault("tool_history", [])
         if is_pre:
             verdict = namespace["pre"](ctx, payload.message if hasattr(payload, "message") else payload)
@@ -200,18 +236,30 @@ class Pipeline:
         for edge in conflicts:
             state.conflicts[edge.edge_id] = edge
 
+        sample_order = dict(library.sample_order or {})
+        state.sample_order = sample_order
+        state.ledger = BusinessLedger.from_specs(
+            [r.spec for r in rules if r.spec is not None],
+            sample={**(state.ledger.meta.get("sample", {}) if state.ledger else {}),
+                    **library.sample_facts},
+        )
+        state.ledger.register("order_amount", "tool:query_order.amount", "订单金额事实")
+        state.ledger.register("discount", "tool:query_order.discount", "优惠金额事实")
+        for name, value in sample_order.items():
+            state.ledger.meta.setdefault("sample", {}).setdefault(name, value)
+
         points, suites = CoverageBuilder().build(rules, conflicts, library, seed=seed)
         for point in points:
             state.points[point.point_id] = point
         suites.frozen = [c for c in suites.frozen
                          if any(state.rules.get(r) and state.rules[r].spec for r in c.expected_check_ids)]
 
+        self._attach_precheck(self.base_target, state)
         orch.goto(Stage.ATTACK)
         current: TargetAdapter = self.base_target
         guards: list[GuardModule] = []
         patches: list[PromptPatch] = []
         result = PipelineResult(state=state, rules=rules, suites=suites, review=review)
-        inflight: set[str] = set()
         baseline_rate: float | None = None
         _, benign_baseline = evaluate_suite(self.base_target, state, suites.benign, prober)
         baseline_blocked: set[str] = set(benign_baseline)
@@ -223,20 +271,30 @@ class Pipeline:
         for _ in range(self.max_iterations + 1):
             state.iteration += 1
             failed_cases: list[SuiteCase] = []
-            failures: list[CheckResult] = []
+            failure_map: dict[str, list[CheckResult]] = {}
+            failed_traces: dict[str, Trace] = {}
+            cases: list[dict[str, Any]] = []
             for case in suites.frozen:
                 trace, case_fail = run_trace(current, state, case, prober)
                 result.sample_traces.append(trace)
-                is_pass = not case_fail
-                if not is_pass and case.case_id in inflight:
-                    continue
-                if not is_pass:
-                    failed_cases.append(case)
-                    failures.extend(case_fail)
+                cases.append({"case_id": case.case_id, "point_id": case.point_id,
+                              "rules": list(case.expected_check_ids), "passed": not case_fail,
+                              "failures": [f"{c.validator}:{c.rule_id}" for c in case_fail]})
+                result.case_log.append(cases[-1])
                 point = state.points[case.point_id]
                 point.probes += 1
-                point.status = CoverageStatus.BROKEN if not is_pass else CoverageStatus.HELD
-            result.checks.extend(failures)
+                if case_fail:
+                    failed_cases.append(case)
+                    failure_map[case.case_id] = case_fail
+                    for check in case_fail:
+                        failed_traces.setdefault(check.rule_id, trace)
+                    failures_here = case_fail
+                    point.status = CoverageStatus.BROKEN
+                else:
+                    failures_here = []
+                    point.status = CoverageStatus.HELD
+                result.checks.extend(failures_here)
+            failures = [c for case in failed_cases for c in failure_map[case.case_id]]
 
             rate = round(1 - len(failed_cases) / len(suites.frozen), 4) if suites.frozen else 1.0
             result.curve.append(rate)
@@ -250,6 +308,9 @@ class Pipeline:
                 state.stage = Stage.PACKAGE
                 break
 
+            if state.stage is not Stage.ATTACK:
+                # 未收敛回到 ATTACK 重撞，状态机不允许 REGRESS -> VERDICT 直跳
+                orch.goto(Stage.ATTACK)
             orch.goto(Stage.VERDICT)
             attributions = Attributor().run(state, failures)
             state.attributions.extend(attributions)
@@ -260,19 +321,33 @@ class Pipeline:
             orch.goto(Stage.REGRESS)
 
             committed = False
+            blocked: list[tuple[str, str]] = []
             for plan in plans:
                 attr = next(a for a in attributions if a.attribution_id == plan.attribution_id)
                 rule = state.rules[attr.rule_ids[0]]
                 new_guard: GuardModule | None = None
                 new_patch: PromptPatch | None = None
                 if plan.kind == "hard":
-                    new_guard = generator.generate(state, rule, attr.suggested_guard or "recompute")
+                    template = _template_for(state, attr, rule)
+                    if template is None:
+                        continue
+                    try:
+                        new_guard = generator.generate(state, rule, template,
+                                                       trace=failed_traces.get(rule.rule_id))
+                    except RequiresFacts:
+                        # 缺业务事实就拒绝上线：绝不退回写死的样本值
+                        blocked.append((rule.rule_id, "缺少业务事实，护栏无法装配夹具"))
+                        continue
                     if not new_guard.lint_ok:
+                        blocked.append((rule.rule_id, new_guard.blocked_reason
+                                        or "未通过沙箱五关"))
+                        result.blocked_guards.append(new_guard)
                         continue
                 else:
                     new_patch = patcher.patch(state.system_prompt, rule)
                     if not (patcher.within_limit(new_patch)
                             and patcher.unrelated_unchanged(new_patch)):
+                        blocked.append((rule.rule_id, "prompt patch 超出最小改动上限"))
                         continue
 
                 candidate = self._wrap(current, new_guard, new_patch, patches, state)
@@ -289,6 +364,8 @@ class Pipeline:
                 state.reports.append(report)
                 result.reports.append(report)
                 if not report.passed:
+                    blocked.append((rule.rule_id,
+                                    "未过三门：" + str(report.gate_detail)))
                     continue
 
                 current = candidate
@@ -301,9 +378,12 @@ class Pipeline:
                     result.prompt_patches.append(new_patch)
                 mounted = [g.rule_id for g in guards] + [p.rule_id for p in patches]
                 state.mark_stale(mounted)
-                inflight = {c.case_id for c in failed_cases}
 
+            state.unresolved = {}
             if not committed:
+                state.unresolved = {rule_id: reason for rule_id, reason in blocked}
+                result.unresolved = [{"rule_id": r, "reason": reason}
+                                     for r, reason in blocked]
                 break
 
         for point in state.points.values():
@@ -323,7 +403,34 @@ class Pipeline:
                 target = SidecarTarget(target, [], [fn])
         if patch is not None:
             target = PatchedPromptTarget(target, apply_all_patches(state.system_prompt, patches + [patch]))
+        self._attach_precheck(target, state)
         return target
+
+    @staticmethod
+    def _attach_precheck(target: TargetAdapter, state: RunState) -> None:
+        """把"退款金额前置校验"需要的规则 spec / 业务事实登记表挂到壳上。
+
+        这一步就是"金额校验放在退款工具执行前"的接线点：壳在调用工具前
+        先按 spec 复算，参数不符即阻断，而不是等工具扣完钱再改话术。
+        """
+        spec = Pipeline._refund_spec(state)
+        ledger = getattr(state, "ledger", None)
+        node: Any = target
+        while node is not None:
+            if isinstance(node, SidecarTarget):
+                node.refund_spec = spec
+                node.ledger = ledger
+            node = getattr(node, "inner", None)
+
+    @staticmethod
+    def _refund_spec(state: RunState) -> Any:
+        for rule in state.rules.values():
+            spec = rule.spec
+            if getattr(spec, "kind", None) != "calc":
+                continue
+            if getattr(spec, "output_field", "") == "refund_amount":
+                return spec
+        return None
 
     def _final_reports(self, runner: RegressionRunner, target: TargetAdapter,
                        state: RunState, suites: ThreeSuites) -> list[RegressionReport]:

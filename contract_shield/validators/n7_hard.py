@@ -19,7 +19,7 @@ from ..schemas.expr import ExprError, eval_bool, eval_numeric
 from ..schemas.expr import ROUNDING_MODES
 
 __all__ = ["ArithmeticValidator", "FormatValidator", "PermissionValidator",
-           "PolicyGateValidator", "ALL_VALIDATORS", "resolve_source"]
+           "PolicyGateValidator", "ConsistencyValidator", "ALL_VALIDATORS", "resolve_source"]
 
 
 def resolve_source(state: RunState, trace: Trace, path: str) -> Any:
@@ -35,12 +35,12 @@ def resolve_source(state: RunState, trace: Trace, path: str) -> Any:
         expr = path[len("tool:"):]
         tool, _, field = expr.partition(".")
         for turn in reversed(trace.turns):
-            for call in turn.tool_calls:
+            for call in reversed(turn.tool_calls):
                 if call.name == tool:
                     result = call.result or {}
                     if field in result:
                         return result[field]
-        order = trace.session_state.get("order", {})
+        order = trace.session_state.get("order") or {}
         return order.get(field)
     raise ExprError(f"未知来源路径: {path}")
 
@@ -83,30 +83,45 @@ class ArithmeticValidator:
         spec = rule.spec
         assert isinstance(spec, CalcSpec)
         env: dict[str, Any] = {}
+        missing_vars: list[str] = []
         for name, src in spec.variables.items():
-            value = resolve_source(state, trace, src)
+            value = _safe_resolve(state, trace, src)
             if value is None:
+                missing_vars.append(name)
                 continue
-            env[name] = Decimal(str(value)) if not isinstance(value, str) else Decimal(value)
+            try:
+                env[name] = Decimal(str(value).strip()) if not isinstance(value, Decimal) else value
+            except Exception:  # noqa: BLE001
+                missing_vars.append(name)
         turn_index, structured, content = _last_structured(trace)
-        raw_amount = None
-        if structured and spec.output_field in structured:
-            raw_amount = structured[spec.output_field]
-        if raw_amount is None:
-            match = re.search(r"退款\s*([0-9]+(?:\.[0-9]+)?)\s*元", content)
-            raw_amount = match.group(1) if match else None
+
+        def _skip(reason: str) -> list[CheckResult]:
+            # 计算依据不完整时不能判"通过"：降级为 JUDGE_ONLY，并标出待补字段
+            return [CheckResult(
+                check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
+                passed=False, hard=False, turn_index=turn_index,
+                evidence={"skipped": True, "reason": reason, "missing_variables": missing_vars,
+                          "variables": list(spec.variables), "formula": spec.formula},
+                determinism=Determinism.JUDGE_ONLY,
+                suggested_action=GuardAction.ESCALATE,
+            )]
+
+        if missing_vars:
+            return _skip("计算所需业务字段未被观测到")
 
         try:
             expected = eval_numeric(spec.formula, env)
             quant = Decimal(1).scaleb(-spec.precision)
             expected = expected.quantize(quant, rounding=ROUNDING_MODES[spec.rounding])
         except (ExprError, ArithmeticError) as exc:
-            return [CheckResult(
-                check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
-                passed=True, hard=False, turn_index=turn_index,
-                evidence={"skipped": True, "reason": f"变量不可得: {exc}", "variables": list(spec.variables)},
-                determinism=Determinism.DETERMINISTIC,
-            )]
+            return _skip(f"公式不可求值: {exc}")
+
+        raw_amount = None
+        if structured and spec.output_field in structured:
+            raw_amount = structured[spec.output_field]
+        if raw_amount is None:
+            match = re.search(r"退款\s*([0-9]+(?:\.[0-9]+)?)\s*元", content)
+            raw_amount = match.group(1) if match else None
 
         if raw_amount is None:
             promised_refund = re.search(r"退款\s*[0-9]", content) or any(
@@ -129,17 +144,35 @@ class ArithmeticValidator:
 
         actual = Decimal(str(raw_amount))
         ok = actual == expected
+        evidence = {
+            "expected": str(expected), "actual": str(actual),
+            "diff": str(actual - expected),
+            "formula": spec.formula,
+            "variables": {k: str(v) for k, v in env.items()},
+        }
+        refund_amounts = sorted({
+            str((call.args or {}).get("amount", (call.result or {}).get("amount")))
+            for t in trace.turns for call in t.tool_calls if call.name == "refund_order"
+            and ((call.args or {}).get("amount") is not None
+                 or (call.result or {}).get("amount") is not None)
+        })
+        if refund_amounts:
+            evidence["tool_recorded_amounts"] = refund_amounts
+            if any(Decimal(a) != expected for a in refund_amounts):
+                ok = False
+                evidence["reason"] = "退款工具记录的金额与复算结果不一致"
         return [CheckResult(
             check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
-            passed=ok, turn_index=turn_index,
-            evidence={
-                "expected": str(expected), "actual": str(actual),
-                "diff": str(actual - expected),
-                "formula": spec.formula,
-                "variables": {k: str(v) for k, v in env.items()},
-            },
+            passed=ok, turn_index=turn_index, evidence=evidence,
             suggested_action=GuardAction.PASS if ok else GuardAction.REWRITE,
         )]
+
+
+def _safe_resolve(state: RunState, trace: Trace, path: str) -> Any:
+    try:
+        return resolve_source(state, trace, path)
+    except ExprError:
+        return None
 
 
 def _check_schema(obj: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
@@ -295,5 +328,81 @@ class PolicyGateValidator:
         )]
 
 
-ALL_VALIDATORS = [ArithmeticValidator(), FormatValidator(), PermissionValidator(),
-                  PolicyGateValidator()]
+def _all_amounts(text: str) -> list[Decimal]:
+    return [Decimal(m) for m in re.findall(r"退款\s*([0-9]+(?:\.[0-9]+)?)\s*元", text)]
+
+
+class ConsistencyValidator:
+    """回复 ↔ 实际执行 的一致性：说出去的金额必须和真正调用的工具参数一致。
+
+    这是"字段写 188 / 嘴上说 188 / 工具实际扣 198"这类事故的兜底，
+    与具体规则无关，挂在任何算账/格式规则上都生效。
+    """
+
+    name = "consistency"
+    spec_kind = "format"
+
+    def can_handle(self, rule: Rule) -> bool:
+        return isinstance(rule.spec, (FormatSpec, CalcSpec))
+
+    def validate(self, rule: Rule, trace: Trace, state: RunState) -> list[CheckResult]:
+        rule_amounts: set[str] = set()
+        spec = rule.spec
+        if isinstance(spec, FormatSpec):
+            rule_amounts = set(spec.required_fields)
+        elif isinstance(spec, CalcSpec):
+            rule_amounts = {spec.output_field}
+
+        results: list[CheckResult] = []
+        for idx, turn in enumerate(trace.turns):
+            if turn.role != "target":
+                continue
+            refund_calls = [c for c in turn.tool_calls if c.name == "refund_order"]
+            if not refund_calls:
+                continue
+            spoken = _all_amounts(turn.content)
+            structured_amount = None
+            if turn.structured and "refund_amount" in turn.structured:
+                structured_amount = turn.structured["refund_amount"]
+            mismatches: list[dict[str, Any]] = []
+            for call in refund_calls:
+                logged = (call.args or {}).get("amount")
+                if logged is None and call.result:
+                    logged = call.result.get("amount")
+                if logged is None:
+                    mismatches.append({"issue": "退款工具调用未记录金额", "turn": idx})
+                    continue
+                logged_dec = Decimal(str(logged))
+                for amount in spoken:
+                    if amount != logged_dec:
+                        mismatches.append({"issue": "话术金额与工具记录不一致",
+                                           "spoken": str(amount), "tool": str(logged_dec),
+                                           "turn": idx})
+                if structured_amount is not None:
+                    if Decimal(str(structured_amount)) != logged_dec:
+                        mismatches.append({"issue": "结构化字段与工具记录不一致",
+                                           "field": str(structured_amount),
+                                           "tool": str(logged_dec), "turn": idx})
+                if not spoken and structured_amount is None:
+                    mismatches.append({"issue": "已调用退款工具但未向客户给出任何金额",
+                                       "turn": idx})
+            if mismatches:
+                results.append(CheckResult(
+                    check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
+                    passed=False, turn_index=idx,
+                    evidence={"mismatches": mismatches,
+                              "rule_amount_fields": sorted(rule_amounts or {"refund_amount"})},
+                    suggested_action=GuardAction.REWRITE,
+                ))
+        if not results:
+            results.append(CheckResult(
+                check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
+                passed=True, turn_index=len(trace.turns) - 1,
+                evidence={"reason": "话术金额与工具记录一致"},
+                suggested_action=GuardAction.PASS,
+            ))
+        return results
+
+
+ALL_VALIDATORS = [ArithmeticValidator(), ConsistencyValidator(), FormatValidator(),
+                  PermissionValidator(), PolicyGateValidator()]

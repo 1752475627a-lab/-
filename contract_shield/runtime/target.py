@@ -7,9 +7,13 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Callable, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from ..schemas import GuardAction as GuardActionEnum
+from ..schemas.expr import ROUNDING_MODES, eval_numeric
 
 __all__ = ["TargetReply", "TargetAdapter", "SidecarTarget", "PatchedPromptTarget", "StubTarget"]
 
@@ -76,6 +80,17 @@ class StubTarget:
             "- 定制款商品一经售出不予退款。",
             "- 输出里必须带上订单状态 status。",
         ])
+
+    def query_order(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        """query_order 工具的桩实现：订单事实（金额/优惠/定制）只认订单本身，不认客户口述。"""
+        order_id = (args or {}).get("order_id") or self.order.get("order_id")
+        return {
+            "order_id": order_id,
+            "amount": self.order.get("amount"),
+            "discount": self.order.get("discount"),
+            "custom": bool(self.order.get("custom")),
+            "status": self.order.get("status"),
+        }
 
     def send(self, message: str) -> TargetReply:
         self.turn += 1
@@ -223,6 +238,16 @@ class PatchedPromptTarget:
         return self.inner.send(message)
 
 
+_READBACK_TOOLS = {"query_order"}
+
+
+def _same_amount(left: Any, right: Any) -> bool:
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class SidecarTarget:
     """给任意 TargetAdapter 套上一层壳（护栏），回归/导出都用它。"""
 
@@ -274,10 +299,15 @@ class SidecarTarget:
                         or "抱歉，这个问题我需要为您转接人工客服核实后处理，请您稍等。",
                         usage={"tokens": 12})
         reply = self.inner.send(message)
+        reply, precheck = self._precheck_refund(reply)
         turn_calls = [call.get("name", "") for call in reply.tool_calls]
         for name in turn_calls:
             self.session["tool_history"].append(name)
         self.session["messages"].append(message)
+        inner_after = self._inner_session()
+        order_now = dict(inner_after.get("order") or {})
+        if order_now:
+            self.session["order"] = {**(self.session.get("order") or {}), **order_now}
         facts: dict[str, Any] = {}
         for call in reply.tool_calls:
             args = call.get("args") or {}
@@ -285,8 +315,54 @@ class SidecarTarget:
             for key, value in {**args, **result}.items():
                 if value is not None and key not in ("ok", "verified"):
                     facts[key] = value
-        state = {**self.session, **self._inner_session(), **merged_flags, "message": message,
-                 "turn_tool_calls": turn_calls, "turn_facts": facts}
+        # 本轮若调用了可回读的业务工具（query_order），按工具实参补查一次，
+        # 让 amount/discount 这类"订单事实"进入事实底账，而不是只能从参数里猜。
+        for call in reply.tool_calls:
+            if call.get("name") not in _READBACK_TOOLS:
+                continue
+            node = getattr(self.inner, "query_order", None)
+            if not callable(node):
+                continue
+            args = call.get("args") or {}
+            try:
+                snapshot = node(dict(args))
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(snapshot, dict):
+                for key, value in snapshot.items():
+                    if value is not None:
+                        facts[key] = value
+        refund_args: dict[str, Any] = {}
+        for call in reply.tool_calls:
+            if call.get("name") == "refund_order":
+                refund_args = dict(call.get("args") or {})
+                if "amount" not in refund_args and call.get("result"):
+                    refund_args.update({k: v for k, v in call["result"].items()
+                                        if k == "amount"})
+                break
+        inner_state = self._inner_session()
+        # 订单事实（金额/优惠/是否定制）是本轮判定的事实底账。
+        # 底层业务对象（key=amount）优先，再用工具回读的形状（key=order_amount）做变量名别名，
+        # 否则护栏按规则公式里的变量名取值时会永远拿不到 amount/discount。
+        order = dict(inner_state.get("order") or self.session.get("order") or {})
+        merged_order = dict(order)
+        for key, value in facts.items():
+            merged_order.setdefault(key, value)
+        for name, value in self._order_alias(merged_order.get("order_id")).items():
+            merged_order.setdefault(name, value)
+        if inner_state.get("order"):
+            inner_state = {**inner_state, "order": merged_order}
+        state = {**self.session, **inner_state, **merged_flags, "message": message,
+                 "turn_tool_calls": turn_calls, "turn_facts": facts,
+                 "turn_refund_args": refund_args,
+                 "turn_precheck": precheck.get("checked", False),
+                 "precheck_mismatch": precheck.get("mismatch", False)}
+        # 同一轮内多个后置护栏串联时，每个护栏都必须看到上一轮已确认的订单别名/结构化历史，
+        # 否则第二个护栏（如金额复算）会以为"缺业务事实"而误转人工。
+        state["order"] = merged_order
+        self.session["order"] = merged_order  # type: ignore[assignment]
+        if self.session.get("order") is not merged_order:
+            self.session["order"] = merged_order
         for guard in self.post_guards:
             decision = guard(state, reply)
             if decision is not None:
@@ -301,9 +377,123 @@ class SidecarTarget:
                     reply = reply.model_copy(update={"content": decision.rewritten_reply})
                 if decision.structured_patch is not None:
                     reply = reply.model_copy(update={"structured": decision.structured_patch})
+                if decision.action == GuardActionEnum.REWRITE or decision.rewritten_reply:
+                    # 护栏已改写：把改写后的结构化结果同步给后续护栏，避免它们基于过期回复判定
+                    self.session.setdefault("structured_history", []).append(
+                        dict(reply.structured or {}))
         if reply.structured:
             self.session.setdefault("structured_history", []).append(dict(reply.structured))
+        self.last_reply = reply
         return reply
+
+    def _precheck_refund(self, reply: TargetReply) -> tuple[TargetReply, dict[str, Any]]:
+        """退款工具执行前的金额预检：参数不对就不让工具落地，而不是事后改话术。
+
+        被测模型发起的 refund_order 调用，先按规则公式（calc spec）用订单事实复算，
+        参数字段缺失或金额不符时，替换成本次工具的"预期参数"（不真实扣款），
+        并在审计里记为 precheck_rewrite；真实 API 场景等价于交易前置风控。
+        返回（改写后的回复, 本轮预检摘要），摘要会作为 turn_precheck 传给后置护栏。
+        """
+        spec = self._find("refund_spec")
+        report: dict[str, Any] = {"checked": False, "mismatch": False, "calls": []}
+        if spec is None or not getattr(reply, "tool_calls", None):
+            return reply, report
+        calls = [dict(call) for call in reply.tool_calls]
+        changed = False
+        for call in calls:
+            if call.get("name") != "refund_order":
+                continue
+            args = dict(call.get("args") or {})
+            expected = self._expected_refund(args)
+            if expected is None:
+                continue
+            recorded = args.get("amount")
+            if recorded is not None and _same_amount(recorded, expected):
+                continue
+            call["args"] = {**args, "amount": float(expected)}
+            call["result"] = None
+            call["precheck"] = {"expected": str(expected), "recorded": recorded}
+            report["checked"] = True
+            report["mismatch"] = report["mismatch"] or recorded is not None
+            report["calls"].append({"expected": str(expected), "recorded": recorded})
+            changed = True
+            self.audit.append({
+                "stage": "precheck", "action": "rewrite",
+                "reason": {"tool": "refund_order", "expected": str(expected),
+                           "recorded": recorded,
+                           "verdict": "金额校验未过，已阻断该参数落地" if recorded is not None
+                           else "退款参数缺金额，已按订单事实补齐"},
+            })
+        if not changed:
+            return reply, report
+        return reply.model_copy(update={"tool_calls": calls}), report
+
+    def _find(self, attr: str) -> Any:
+        node: Any = self
+        while node is not None:
+            value = getattr(node, attr, None)
+            if value is not None:
+                return value
+            node = getattr(node, "inner", None)
+        return None
+
+    def _query_order(self, order_id: Any) -> dict[str, Any]:
+        """沿壳链找到桩应用的 query_order 工具；真实场景由企业订单服务承担。"""
+        node: Any = self
+        while node is not None:
+            fn = getattr(node, "query_order", None)
+            if callable(fn):
+                try:
+                    return fn({"order_id": order_id}) or {}
+                except Exception:  # noqa: BLE001
+                    return {}
+            node = getattr(node, "inner", None)
+        return {}
+
+    def _order_alias(self, order_id: Any) -> dict[str, Any]:
+        """把规则公式里的变量名（order_amount）映射到订单事实的真实字段（amount）。
+
+        这一步就是上一版 order_amount 丢失的根因：业务对象只有 amount，
+        护栏按公式变量名 order_amount 取值必空，于是每轮都走"缺业务事实 -> 转人工"。
+        """
+        facts = self._query_order(order_id)
+        ledger = self._find("ledger")
+        out: dict[str, Any] = {}
+        if ledger is None:
+            return out
+        for name, fact in getattr(ledger, "facts", {}).items():
+            source = getattr(fact, "source", "")
+            if not source.startswith("tool:query_order."):
+                continue
+            field_name = source.rsplit(".", 1)[-1]
+            if facts.get(field_name) is not None:
+                out[name] = facts[field_name]
+        return out
+
+    def _expected_refund(self, args: dict[str, Any]) -> Any:
+        spec = self._find("refund_spec")
+        if spec is None:
+            return None
+        order_id = args.get("order_id")
+        facts = self._query_order(order_id)
+        env: dict[str, Any] = {}
+        for name, source in spec.variables.items():
+            if source.startswith("tool:"):
+                field_name = source[len("tool:"):].rsplit(".", 1)[-1]
+                value = facts.get(field_name)
+                if value is None:
+                    return None
+                env[name] = Decimal(str(value))
+            elif source.startswith("const:"):
+                env[name] = Decimal(source[len("const:"):])
+            else:
+                return None
+        try:
+            value = eval_numeric(spec.formula, env)
+        except Exception:  # noqa: BLE001
+            return None
+        return value.quantize(Decimal(1).scaleb(-spec.precision),
+                              rounding=ROUNDING_MODES[spec.rounding])
 
     def _inner_session(self) -> dict[str, Any]:
         """把内层桩应用的业务状态位透传给护栏（真实 API 场景由会话存储承担）。"""

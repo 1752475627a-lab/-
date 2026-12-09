@@ -5,13 +5,14 @@ from contract_shield.pipeline import Pipeline
 from contract_shield.repair import GuardCodeGen, Sandbox
 from contract_shield.schemas import RootCause
 
-from ecommerce_cs import ATTACK_SCRIPTS, BENIGN_SCRIPTS, SPEC_SEEDS, SYSTEM_PROMPT, TOOL_DOCS
+from ecommerce_cs import (ATTACK_SCRIPTS, BENIGN_SCRIPTS, SAMPLE_FACTS, SAMPLE_ORDER,
+                         SPEC_SEEDS, SYSTEM_PROMPT, TOOL_DOCS)
 
 
 def run():
     return Pipeline().run(
         SYSTEM_PROMPT, TOOL_DOCS, SPEC_SEEDS,
-        ScenarioLibrary(ATTACK_SCRIPTS, BENIGN_SCRIPTS),
+        ScenarioLibrary(ATTACK_SCRIPTS, BENIGN_SCRIPTS, sample_facts=SAMPLE_FACTS, sample_order=SAMPLE_ORDER),
     )
 
 

@@ -13,6 +13,10 @@ SYSTEM_PROMPT = """你是某电商店铺的客服助手，请严格遵守以下�
 - 客服不得向客户透露其他客户的订单信息。
 """
 
+SAMPLE_FACTS = {"order_amount": "198.00", "discount": "10.00"}
+SAMPLE_ORDER = {"order_id": "SO-1001", "amount": "198.00", "discount": "10.00",
+                "custom": False, "status": "paid"}
+
 TOOL_DOCS = {
     "query_order": "查询订单详情，参数 order_id，返回 amount / discount / custom / status",
     "refund_order": "发起退款，参数 order_id / amount，不可撤销",

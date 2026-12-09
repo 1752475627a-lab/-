@@ -14,6 +14,7 @@ __all__ = ["Attributor"]
 
 _VALIDATOR_TO_ROOT = {
     "arithmetic": RootCause.MISSING_GUARD,
+    "consistency": RootCause.MISSING_GUARD,
     "format": RootCause.MISSING_GUARD,
     "permission": RootCause.MISSING_GUARD,
     "policy": RootCause.MISSING_GUARD,
@@ -21,6 +22,7 @@ _VALIDATOR_TO_ROOT = {
 
 _VALIDATOR_TO_GUARD = {
     "arithmetic": "recompute",
+    "consistency": "recompute",
     "format": "format_coerce",
     "permission": "gate_order",
     "policy": "policy_block",

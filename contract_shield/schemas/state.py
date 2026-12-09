@@ -235,6 +235,7 @@ class GuardModule(_Base):
     fail_fixtures: list[str] = Field(default_factory=list)
     benign_fixtures: list[str] = Field(default_factory=list)
     lint_ok: bool = False
+    blocked_reason: str | None = None
 
 
 class RegressionReport(_Base):
@@ -283,6 +284,9 @@ class RunState(_Base):
     reports: list[RegressionReport] = Field(default_factory=list)
     pass_history: list[tuple[str, float]] = Field(default_factory=list)
     budget: BudgetState = Field(default_factory=BudgetState)
+    ledger: Any = Field(default=None, exclude=True)
+    sample_order: dict[str, Any] = Field(default_factory=dict)
+    unresolved: dict[str, str] = Field(default_factory=dict)
     created_at: str = Field(default_factory=now_iso)
 
     def hard_rules(self) -> list[Rule]:
