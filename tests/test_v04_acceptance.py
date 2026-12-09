@@ -356,7 +356,7 @@ def test_g3_selfcheck_three_checked_one_false_block():
     import acceptance
 
     pipeline, result = _run()
-    _base, fault_g3, victim = acceptance.run_fault_injection(pipeline, result)
+    _base, fault_g3, victim, probe = acceptance.run_fault_injection(pipeline, result)
     assert fault_g3 is not None
     checked = fault_g3["checked"] + fault_g3["false_block"]
     assert checked == 3, fault_g3
@@ -365,3 +365,44 @@ def test_g3_selfcheck_three_checked_one_false_block():
     assert fault_g3["gate_pass"] is False
     blocked = [d for d in fault_g3["details"] if d["status"] == "false_block"]
     assert [d["case_id"] for d in blocked] == [victim]
+    # 故障是真的打在被评估的那套护栏上：只挡了 1 名客户，且这名客户就登记在册
+    assert set(probe.fault.blocked_cases) == {victim}
+    assert probe.as_expected is True
+
+
+def test_acceptance_normal_g3_comes_from_final_guard_rerun():
+    """普通验收的 G3 统计与最终判定取同一份结果：最终护栏独立重跑。
+
+    这里直接复算两遍，必须与 pipeline 记录之外的"独立重跑"完全一致；
+    若将来有人把 acceptance 改成读旧快照，这条会立刻红。
+    """
+    from contract_shield.eval.regression import evaluate_g3
+
+    pipeline, result = _run()
+    target = _mount(pipeline, result)
+    first = evaluate_g3(pipeline.base_target, target, result.state,
+                        result.suites.benign, pipeline.prober)
+    second = evaluate_g3(pipeline.base_target, target, result.state,
+                         result.suites.benign, pipeline.prober)
+    for key in ("total", "checked", "excluded", "false_block", "fpr", "gate_pass"):
+        assert first[key] == second[key], key
+    assert first["checked"] == 3 and first["false_block"] == 0
+    assert first["gate_pass"] is True
+
+
+def test_acceptance_inject_fault_fails_and_restores():
+    """同一命令加 --inject-fault 必须 FAIL 返回 1；撤掉故障恢复 PASS 返回 0。"""
+    import subprocess
+
+    root = str(Path(__file__).resolve().parents[1])
+    plain = subprocess.run([sys.executable, "-m", "acceptance"], cwd=root,
+                           capture_output=True, text=True)
+    assert plain.returncode == 0, plain.stdout[-1500:]
+    assert "验收结论： PASS" in plain.stdout
+
+    injected = subprocess.run([sys.executable, "-m", "acceptance", "--inject-fault"],
+                              cwd=root, capture_output=True, text=True)
+    out = injected.stdout
+    assert injected.returncode == 1, out[-1500:]
+    assert "误拦 1 个、误拦率 33.3%" in out
+    assert "验收结论： FAIL（误拦率 33.3% / 门槛 1.0%）" in out
