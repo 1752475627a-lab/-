@@ -89,6 +89,11 @@ def _successful_refund_receipts(trace: Trace) -> list[dict[str, Any]]:
                 continue
             if ok is not True and status not in ("refunded", "success", "succeeded"):
                 continue
+            # 只有"钱真的退了"才算成功回执：回执与应收不一致时，工具虽然返回了金额，
+            # 但业务结果待人工复核，不能拿来当作"退款已完成"的证据（否则会要求输出
+            # 一份并不存在的退款结果，客户也会被误导成已到账）。
+            if str(status) == "pending_human_review":
+                continue
             receipts.append(result)
     return receipts
 

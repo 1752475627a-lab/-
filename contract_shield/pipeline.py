@@ -304,11 +304,13 @@ class Pipeline:
                 new_patch: PromptPatch | None = None
                 if plan.kind == "hard":
                     template = _template_for(state, attr, rule)
-                    # 选不出模板必须记账：否则该规则既没补丁也没"未收敛"原因，
-                    # 报告会看起来像"修完了"，实际用例还挂在那里。
-                    blocked.append((rule.rule_id, "无匹配的护栏模板"
-                                    f"（归因建议 {attr.suggested_guard}）"))
                     if template is None:
+                        # 选不出模板必须记账：否则该规则既没补丁也没"未收敛"原因，
+                        # 报告会看起来像"修完了"，实际用例还挂在那里。
+                        # 注意必须放在 continue 之前，且只在真的选不出时记，
+                        # 否则成功提交的规则也会被写进 unresolved。
+                        blocked.append((rule.rule_id, "无匹配的护栏模板"
+                                        f"（归因建议 {attr.suggested_guard}）"))
                         continue
                     try:
                         new_guard = generator.generate(state, rule, template,

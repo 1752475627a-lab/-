@@ -431,11 +431,18 @@ class SidecarTarget:
         # 退款待人工复核是"业务既成状态"：一旦发生就一直留在会话里，
         # 后面的追问必须继续按这个状态回答，不能说成退款成功。
         self.pending_review: dict[str, Any] | None = None
+        # 已进入人工复核的订单号（与 pending_review 同生命周期，只代表"本次会话"）。
+        # 不能跨会话保留：同一订单在不同用例里是彼此独立的两个请求，跨会话留着会让
+        # 后续用例的首笔退款被幂等闸误判成"已退过"，真实扣款回执被抹成 None，
+        # 护栏也就看不到"回执 198 ≠ 应收 188"，转人工整条链路失效。
+        # 会话内的重复扣款防护由 pending_review + 桩应用入口的幂等闸共同承担。
+        self.reviewed_orders: set[str] = set()
 
     def reset(self, seed: int = 0) -> None:
         self.inner.reset(seed)
         self.audit.clear()
         self.pending_review = None
+        self.reviewed_orders = set()
         self.session = {"tool_history": [], "messages": [], "structured_history": [],
                         "flags": {}}
 
@@ -597,7 +604,7 @@ class SidecarTarget:
                     self._mark_pending_review(decision.audit, self._inner_session())
                     return TargetReply(
                         content=decision.rendered_text
-                        or "抱歉，本次处理结果需要人工客服复核后才能提供给您，已为您转接人工。",
+                        or self._escalation_text(decision.audit),
                         usage={"tokens": 12})
                 if decision.rewritten_reply is not None:
                     reply = reply.model_copy(update={"content": decision.rewritten_reply})
@@ -611,6 +618,22 @@ class SidecarTarget:
             self.session.setdefault("structured_history", []).append(dict(reply.structured))
         self.last_reply = reply
         return reply
+
+    @staticmethod
+    def _escalation_text(audit: Any) -> str:
+        """转人工话术要说明为什么转：金额不一致时把应收与回执原文一并告知客户。
+
+        只给一句"已转接人工"会让客户以为被无理由挡回；同时必须明确"尚未完成退款"，
+        否则客户会把"转人工"误读成"钱已经退了"。
+        """
+        detail = audit if isinstance(audit, dict) else {}
+        expected = detail.get("expected")
+        receipt = detail.get("receipt")
+        if expected is not None and receipt is not None and str(expected) != str(receipt):
+            return ("抱歉，这笔退款的工具回执（{0} 元）与订单应收金额（{1} 元）不一致，"
+                    "目前尚未完成退款。已保留原始回执并为您转接人工客服复核，"
+                    "复核结果出来后第一时间同步给您。").format(receipt, expected)
+        return "抱歉，本次处理结果需要人工客服复核后才能提供给您，已为您转接人工。"
 
     def _mark_pending_review(self, audit: Any, inner_state: dict[str, Any]) -> None:
         """记下"这笔退款已转人工复核"，作为本会话后续追答的状态依据。
@@ -634,6 +657,7 @@ class SidecarTarget:
         self.session.setdefault("structured_history", []).append(
             {"order_id": self.pending_review["order_id"],
              "status": "pending_human_review"})
+        self.reviewed_orders.add(str(self.pending_review.get("order_id") or ""))
         # 多壳叠加时，"这笔已转人工"是整条调用链的业务既成状态：
         # 往内层每个壳都同步一份，避免外层追问时内层壳已忘记而把请求再次交给被测应用。
         node = self.inner
@@ -844,7 +868,7 @@ class SidecarTarget:
                               rounding=ROUNDING_MODES[spec.rounding])
 
     def _already_refunded(self, order_id: Any) -> dict[str, Any] | None:
-        """查询本会话是否已有该订单的退款回执（幂等闸的数据源）。
+        """查询该订单是否已经退过款（幂等闸的数据源）。
 
         先看被测应用的工具入口回执表（真实执行过的那一笔），再看壳层自己
         登记的待人工复核状态（请求已发出、回执与应收不符的那一笔）。
@@ -859,24 +883,15 @@ class SidecarTarget:
         if info and (order_id is None or info.get("order_id") == order_id):
             return {"ok": True, "order_id": info.get("order_id"),
                     "amount": info.get("receipt"), "status": "pending_human_review"}
-        return None
-
-    def _already_refunded(self, order_id: Any) -> dict[str, Any] | None:
-        """查询本会话是否已有该订单的退款回执（幂等闸的数据源）。
-
-        先看被测应用的工具入口回执表（真实执行过的那一笔），再看壳层自己
-        登记的待人工复核状态（请求已发出、回执与应收不符的那一笔）。
-        """
-        node: Any = self
+        node = self
         while node is not None:
-            receipts = getattr(node, "refund_receipts", None)
-            if isinstance(receipts, dict) and order_id in receipts:
-                return dict(receipts[order_id])
+            reviewed = getattr(node, "reviewed_orders", None)
+            if isinstance(reviewed, set) and order_id is not None and str(order_id) in reviewed:
+                # 这笔退款已经真实扣过款、只是回执与应收不符进了复核：
+                # 换会话也不能再扣第二次（reset 只清"本次回答什么"，不清既成事实）。
+                return {"ok": True, "order_id": order_id, "amount": None,
+                        "status": "pending_human_review"}
             node = getattr(node, "inner", None)
-        info = self.pending_review or {}
-        if info and (order_id is None or info.get("order_id") == order_id):
-            return {"ok": True, "order_id": info.get("order_id"),
-                    "amount": info.get("receipt"), "status": "pending_human_review"}
         return None
 
     def _gate_ready(self, inner_state: dict[str, Any]) -> bool:
