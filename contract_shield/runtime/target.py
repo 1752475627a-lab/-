@@ -77,6 +77,11 @@ class StubTarget:
         self.defer_tools = False
         self.proposed_calls: list[dict[str, Any]] = []
         self._pending: TargetReply | None = None
+        # 跨会话的取证明细：refund_ledger 每次 reset 清空（"本次会话扣了几笔"），
+        # 但入口真实收到的每一笔都要留下来（"夹具一共被扣了几笔"）。
+        # 少了这份台账，同一桩应用被重复压测时首笔会被入口幂等闸吞掉，
+        # 护栏就看不到"回执 198 ≠ 应收 188"，整条转人工链路会被误判成失效。
+        self.audit_ledger: list[dict[str, Any]] = []
         self._reset_state()
 
     def _reset_state(self) -> None:
@@ -112,14 +117,21 @@ class StubTarget:
             "order_id": order_id,
             "amount": args.get("amount"),
             "verified": bool(self.verified),
+            "tools": [c.get("name") for c in (self._pending.tool_calls if self._pending else [])],
         }
         done = self.refund_receipts.get(order_id)
         if done is not None:
             entry["refused_duplicate"] = True
             self.refund_ledger.append(entry)
             self.duplicate_attempts.append(dict(entry))
+            self.audit_ledger.append({"session_call_index": entry["call_index"],
+                                      **{k: v for k, v in entry.items()
+                                         if k != "call_index"}})
             return dict(done)
         self.refund_ledger.append(entry)
+        self.audit_ledger.append({"session_call_index": entry["call_index"],
+                                  **{k: v for k, v in entry.items()
+                                     if k != "call_index"}})
         amount = args.get("amount")
         if self.tool_return_override is not None:
             amount = self.tool_return_override.get("amount", amount)

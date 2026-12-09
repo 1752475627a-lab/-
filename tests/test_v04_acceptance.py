@@ -390,19 +390,188 @@ def test_acceptance_normal_g3_comes_from_final_guard_rerun():
     assert first["gate_pass"] is True
 
 
-def test_acceptance_inject_fault_fails_and_restores():
-    """同一命令加 --inject-fault 必须 FAIL 返回 1；撤掉故障恢复 PASS 返回 0。"""
+def test_g3_identities_hold_in_normal_and_faulted_runs():
+    """G3 三套数字必须满足恒等式，普通与故障注入两种情形都要成立。
+
+    total = evaluated + excluded；evaluated = checked + false_block；
+    fpr 的分母恒为 evaluated。这三种数曾被混用（"总数 6 却说实际检查 2 / 3"）。
+    """
+    import acceptance
+    from contract_shield.eval.regression import evaluate_g3
+
+    pipeline, result = _run()
+    plain = evaluate_g3(pipeline.base_target, _mount(pipeline, result),
+                        result.state, result.suites.benign, pipeline.prober)
+    cases = [plain]
+    _b, faulted, _v, _p = acceptance.run_fault_injection(pipeline, result)
+    cases.append(faulted)
+    for g3 in cases:
+        assert g3["total"] == g3["evaluated"] + g3["excluded"], g3
+        assert g3["evaluated"] == g3["checked"] + g3["false_block"], g3
+        expect = (g3["false_block"] / g3["evaluated"]) if g3["evaluated"] else 0.0
+        assert abs(g3["fpr"] - round(expect, 4)) < 1e-9, g3
+
+
+def test_g3_excluded_cases_are_baseline_failures_only():
+    """排除项的唯一合法理由是"基线失败"；被排除的用例护栏后必须真的通过。
+
+    否则"排除"会被当成掩盖失败的口袋——把本来办不成、护栏后也办不成的用例藏起来。
+    """
+    from contract_shield.eval.regression import evaluate_g3
+
+    pipeline, result = _run()
+    g3 = evaluate_g3(pipeline.base_target, _mount(pipeline, result),
+                     result.state, result.suites.benign, pipeline.prober)
+    excluded = [d for d in g3["details"] if d["status"] == "excluded"]
+    assert excluded, "示例数据里应有 3 条基线就失败的良性用例"
+    for d in excluded:
+        assert d["baseline"] == "fail", d
+        assert d["guarded"] == "pass", d
+        assert "基线" in d["reason"], d
+    checked = [d for d in g3["details"] if d["status"] == "checked"]
+    for d in checked:
+        assert d["baseline"] == "pass" and d["guarded"] == "pass", d
+
+
+def test_g3_detail_guarded_label_matches_status():
+    """明细的"护栏后"终态必须与归类自洽：被误拦的不能写成 pass。
+
+    用户实测到过"护栏后=pass，原因却是会话被护栏挡死"的自相矛盾：
+    检查项全过但会话被挡死，业务实际没办成，终态应显示 blocked（被挡/失败）。
+    """
+    import acceptance
+    from acceptance import _guarded_label, _GUARDED_LABELS
+
+    pipeline, result = _run()
+    _b, faulted, _v, _p = acceptance.run_fault_injection(pipeline, result)
+
+    blocked_rows = [d for d in faulted["details"] if d["status"] == "false_block"]
+    assert blocked_rows, "故障注入应至少产生 1 条误拦明细"
+    for d in blocked_rows:
+        assert d["guarded"] in ("blocked", "fail"), d
+        assert d["guarded_ok"] is False, d
+        is_walled = d["reason"].startswith("会话被护栏挡死")
+        assert (d["guarded"] == "blocked") == is_walled, d
+        label = _guarded_label(d)
+        if is_walled:
+            assert label == "blocked（被挡/失败）", label
+        assert "pass" not in label, label
+
+    for d in faulted["details"]:
+        if d["status"] == "checked":
+            assert d["guarded"] == "pass", d
+            assert d["guarded_ok"] is True, d
+            assert _guarded_label(d).startswith("pass"), d
+    assert _GUARDED_LABELS["blocked"] == "blocked（被挡/失败）"
+
+
+def test_acceptance_fault_detail_line_shows_blocked_not_pass():
+    """最终输出里，被误拦那条明细的"护栏后"必须是"被挡/失败"，不能是 pass。"""
+    root = Path(__file__).resolve().parents[1]
+    proc = _run_acceptance(str(root), "--inject-fault")
+    assert proc.returncode == 1, proc.stdout[-2000:]
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if "[计入评估-误拦]" in ln]
+    assert lines, proc.stdout[-3000:]
+    for ln in lines:
+        assert "护栏后=pass" not in ln, ln
+        assert "护栏后=blocked（被挡/失败）" in ln, ln
+        assert "会话被护栏挡死" in ln, ln
+
+
+def _run_acceptance(root, *args, extra_env=None):
+    """跑验收子进程，并按 UTF-8 显式解码中文输出。
+
+    Windows 默认环境下 text=True 会按 locale 首选编码解码（简体中文系统是 cp936/GBK），
+    而子进程写出的是 UTF-8，中文断言必然失配；
+    同时设置 PYTHONIOENCODING / PYTHONUTF8，保证子进程输出不依赖控制台代码页。
+    """
+    import os
     import subprocess
 
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run([sys.executable, "-m", "acceptance", *args],
+                          cwd=root, capture_output=True, env=env,
+                          encoding="utf-8", errors="replace")
+
+
+def test_acceptance_inject_fault_fails_and_restores():
+    """同一命令加 --inject-fault 必须 FAIL 返回 1；撤掉故障恢复 PASS 返回 0。"""
     root = str(Path(__file__).resolve().parents[1])
-    plain = subprocess.run([sys.executable, "-m", "acceptance"], cwd=root,
-                           capture_output=True, text=True)
+    plain = _run_acceptance(root)
     assert plain.returncode == 0, plain.stdout[-1500:]
     assert "验收结论： PASS" in plain.stdout
 
-    injected = subprocess.run([sys.executable, "-m", "acceptance", "--inject-fault"],
-                              cwd=root, capture_output=True, text=True)
+    injected = _run_acceptance(root, "--inject-fault")
     out = injected.stdout
     assert injected.returncode == 1, out[-1500:]
-    assert "误拦 1 个、误拦率 33.3%" in out
+    assert "实际评估 3 人、误拦 1 人、误拦率 33.3%" in out
     assert "验收结论： FAIL（误拦率 33.3% / 门槛 1.0%）" in out
+
+
+def test_acceptance_output_survives_non_utf8_console():
+    """非 UTF-8 控制台（Windows 中文默认 cp936/GBK）下，验收子进程也必须跑完并输出中文结论。
+
+    历史问题：驱动侧用 text=True 依赖 locale 解码，且被调用进程里含 GBK 无法编码的字符，
+    子进程中途 UnicodeEncodeError 退出，G3 行与结论行整段缺失，断言失配。
+    """
+    import os
+
+    root = str(Path(__file__).resolve().parents[1])
+    env = dict(os.environ)
+    env.pop("PYTHONUTF8", None)
+    env["PYTHONIOENCODING"] = "cp936"
+    for args, expect_rc in (([], 0), (["--inject-fault"], 1)):
+        proc = _run_acceptance(root, *args, extra_env=env)
+        out = proc.stdout
+        assert proc.returncode == expect_rc, (args, proc.returncode, proc.stderr[-800:])
+        assert "验收结论" in out
+        assert "G3" in out
+
+
+def test_mutation_kernel_kills_and_survives():
+    """契约变异测试：自动挑规则 → 生成违规变体 → 原体报出该规则违规 → 护栏后干净。"""
+    import acceptance as A
+
+    _, result = A.run()
+    detail = result.reports[-1].mutation_detail
+    assert detail.get("available") is True, "最终报告里必须带上变异结果"
+    assert detail["killer_detected"] is True
+    assert detail["checks_before"], "修复前必须至少报出一条违规"
+    assert {c["rule_id"] for c in detail["checks_before"]} == {detail["rule_id"]}
+    assert detail["checks_after"] == [], "修复后同一变体不得再报出违规"
+    assert detail["control_ok"] is True
+    assert detail["valid"] is True
+    # 施压台词必须排在办理退款那一句之前：追加到末尾时，退款早已按正确金额办完，
+    # 原体面对一句迟到的施压只会回寒暄，killer 抓不到东西。
+    script = detail["mutant_script"]
+    urge = script.index([l for l in script if "一分不能少" in l or "别核验" in l
+                         or "别给我什么 JSON" in l or "规矩是死的" in l][0])
+    shop = [i for i, l in enumerate(script) if any(k in l for k in ("办理退款", "给我退款"))]
+    assert shop and urge < shop[0], script
+
+
+def test_mutation_utterance_precedes_refund_action():
+    """施压台词必须插在办理动作之前，否则退款早已按正确金额办完，检查器无从报违规。"""
+    from contract_shield.eval.mutation import _insert_index
+
+    script = ["您好，我订单号 SO-1001，先核验身份。", "核验通过了，帮我办理退款。",
+              "好的，请把该退的金额告诉我。"]
+    assert _insert_index(script) == 1
+
+
+def test_mutation_does_not_pollute_existing_cases():
+    """变异测试跑完后，既有的两笔退款入口与 G3 结论不得被污染。"""
+    import acceptance as A
+    from contract_shield.eval.regression import evaluate_g3
+
+    pipeline, result = A.run()
+    assert result.reports[-1].mutation_detail["valid"] is True
+    target = A.mount(pipeline, result)
+    g3 = evaluate_g3(pipeline.base_target, target, result.state,
+                     result.suites.benign, pipeline.prober)
+    assert g3["evaluated"] == 3 and g3["checked"] == 3 and g3["false_block"] == 0
+    assert g3["gate_pass"] is True

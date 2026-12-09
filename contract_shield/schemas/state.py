@@ -249,6 +249,8 @@ class RegressionReport(_Base):
     regressions: list[str] = Field(default_factory=list)
     # 统一 G3 口径的逐例明细（pipeline / acceptance / 演示台都读这一份）
     g3_detail: dict[str, Any] = Field(default_factory=dict)
+    # 契约变异测试结果（附加项，不参与 G1/G2/G3 判定）
+    mutation_detail: dict[str, Any] = Field(default_factory=dict)
     passed: bool = False
 
 

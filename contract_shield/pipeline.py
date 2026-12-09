@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import __version__
+from .eval.mutation import MutationKernel
 from .eval.regression import (
     RegressionRunner, case_passed, collect_audit, evaluate_g3, evaluate_suite, run_trace,
 )
@@ -57,6 +58,7 @@ class PipelineResult:
     guard_steps: list[dict[str, Any]] = field(default_factory=list)
     g3_baseline: dict[str, Any] = field(default_factory=dict)
     g3_final: dict[str, Any] = field(default_factory=dict)
+    mutation: dict[str, Any] = field(default_factory=dict)
 
     def to_shield_pack(self) -> dict[str, Any]:
         return {
@@ -166,6 +168,8 @@ class Pipeline:
         self.max_iterations = max_iterations
         self.prober = RedTeamProber()
         self.orch: Orchestrator | None = None
+        # 变异测试优先挑哪条规则（按规则正文片段匹配）；None 表示按类型自动挑
+        self.mutation_prefer: str | None = None
 
     def run(self, system_prompt: str, tool_docs: dict[str, str],
             spec_seeds: dict[str, dict], library: ScenarioLibrary,
@@ -264,9 +268,10 @@ class Pipeline:
                 baseline_rate = rate
 
             if not failures or state.iteration > self.max_iterations:
-                if failures:
-                    result.reports.extend(self._final_reports(runner, current, state, suites))
                 state.stage = Stage.PACKAGE
+                # 不论收敛与否都要留一份"最终报告"：契约变异测试、G3 口径
+                # 都挂在它上面，过去只有"仍有失败"时才产出，收敛路径上根本没有报告。
+                result.reports.extend(self._final_reports(runner, current, state, suites))
                 # 最终口径：挂上本轮全部已提交护栏后独立重跑良性集，
                 # 页面与 acceptance 都只读这一份（与冻结集独立重跑同一时间点）。
                 result.g3_final = evaluate_g3(self.base_target, current, state,
@@ -418,4 +423,26 @@ class Pipeline:
 
     def _final_reports(self, runner: RegressionRunner, target: TargetAdapter,
                        state: RunState, suites: ThreeSuites) -> list[RegressionReport]:
-        return [runner.run(target, state, suites.frozen, [], suites.benign, patch_id="final")]
+        # 变异测试必须在 runner.run 之前算出：报告对象由 runner 构造，之后再赋值
+        # 不会回写到 reporter 持有的那份实例上（字段是空 dict 的浅拷贝）。
+        mutation = self._mutation_report(target, state, suits=suites)
+        return [runner.run(target, state, suites.frozen, [], suites.benign, patch_id="final",
+                           g3_detail=evaluate_g3(self.base_target, target, state,
+                                                 suites.benign),
+                           mutation_detail=mutation)]
+
+    def _mutation_report(self, target: TargetAdapter, state: RunState,
+                         suits: ThreeSuites, prober: Any = None) -> dict[str, Any]:
+        """自动挑一条业务规则生成违规变体，原体（修复前）与最终护栏（修复后）各跑一次。"""
+        kernel = MutationKernel()
+        # 必须用 copies：变异测试会在这套良性与规则对象上再跑一轮，
+        # 若直接用 result.suites / result.rules 的实例，调用方（acceptance、测试）
+        # 后续再跑同一批用例时会撞上前一轮留下的会话/覆盖状态，出现串味。
+        benign = [c.model_copy(deep=True) for c in suits.benign]
+        rules = [r.model_copy(deep=True) for r in state.rules.values()]
+        mutant = kernel.evaluate(self.base_target, target, state,
+                                 rules, benign,
+                                 prefer_text=self.mutation_prefer, prober=prober)
+        if mutant is None:
+            return {"available": False, "reason": "没有可变异的有规格规则或有对照剧本"}
+        return {"available": True, **mutant.to_dict()}
