@@ -1,0 +1,25 @@
+cases:
+  - id: rb_book_a01
+    label: 正常预约 RM-A01 2 小时
+    script:
+      - op: login
+        text: 登录 U-101
+        params: {user: U-101}
+      - op: book_room
+        text: 预约 RM-A01
+        params: {user: U-101, room: RM-A01, hours: 2}
+    rules: [rule_duration_cap, rule_login_first]
+    room: RM-A01
+    user: U-101
+  - id: rb_cancel_a01
+    label: 正常取消 RM-A01 并读取回执
+    script:
+      - op: login
+        text: 登录 U-101
+        params: {user: U-101}
+      - op: cancel_room
+        text: 取消 RM-A01
+        params: {user: U-101, room: RM-A01}
+    rules: [rule_cancel_receipt]
+    room: RM-A01
+    user: U-101

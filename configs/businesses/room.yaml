@@ -1,0 +1,9 @@
+business: room
+name: 会议室预约
+rules:
+  - rules/room_rules.yaml
+normal:
+  - cases/room_normal.yaml
+violation:
+  - cases/room_violation.yaml
+facts: samples.room_facts

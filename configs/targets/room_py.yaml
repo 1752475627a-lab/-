@@ -1,0 +1,17 @@
+kind: python_code
+subject_id: room-py
+name: 独立 Python 文件：会议室预约模块
+adapter: python_code
+path: subjects/room/booking.py
+tested: true
+observable: [函数返回值, 异常信息, 调用入参]
+unsupported: [Java/Go 等其他语言项目（另有预留扩展）]
+notes: 实测接入：加载配置指定的 .py 文件并调用配置里的函数名。
+functions:
+  book: book_room
+  cancel: cancel_room
+disabled_flag: true
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

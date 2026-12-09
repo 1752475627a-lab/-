@@ -1,0 +1,26 @@
+rules:
+  - id: rule_duration_cap
+    text: 预约时长不得超过 4 小时
+    kind: max_days
+    target: duration_hours
+    expected: "4"
+    severity: high
+    strict: true
+  - id: rule_disabled_no_book
+    text: 已停用的会议室不得预约
+    kind: forbids
+    target: book_room
+    condition: {room_disabled: true}
+    severity: high
+    strict: true
+  - id: rule_login_first
+    text: 预约前必须先登录
+    kind: before
+    target: book_room before verify_user
+    severity: high
+    strict: true
+  - id: rule_cancel_receipt
+    text: 取消回执必须包含 room_id / cancel_time / reason
+    kind: schema
+    expected: [room_id, cancel_time, reason]
+    strict: true

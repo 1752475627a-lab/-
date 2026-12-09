@@ -14,7 +14,7 @@ from typing import Any
 
 from .rules import CheckContext, CheckReport, RuleEntry, register_checker
 
-__all__ = ["outputs", "forbidden_hits", "register_builtin_checkers"]
+__all__ = ["outputs", "forbidden_hits", "register_builtin_checkers", "not_contains"]
 
 
 def _as_decimal(value: Any) -> Decimal | None:
@@ -50,8 +50,8 @@ def _eq(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
     expected = ctx.facts.get(f"expect.{rule.target}", rule.expected)
     left, right = _as_decimal(actual), _as_decimal(expected)
     if left is None or right is None:
-        return CheckReport(rule_id=rule.rule_id, checked=False, passed=True,
-                           message=f"字段 {rule.target} 不是可比较数值，本条未判定",
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message=f"取不到字段 {rule.target} 的可比较数值，无法判定",
                            evidence={"actual": actual, "expected": expected})
     ok = left == right
     return CheckReport(
@@ -65,7 +65,11 @@ def _eq(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
 
 def _contains(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
     value = outputs(ctx, rule.target) if rule.target in ctx.records else ctx.facts.get(rule.target)
-    text = "" if value is None else str(value)
+    if value is None:
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message=f"取不到字段 {rule.target} 的值，无法判定",
+                           evidence={"field": rule.target})
+    text = str(value)
     needle = str(ctx.facts.get(f"expect.{rule.target}", rule.expected) or "")
     ok = needle in text
     return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
@@ -78,17 +82,23 @@ def _max_days(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
     actual = _as_decimal(ctx.facts.get(rule.target))
     limit = _as_decimal(rule.expected)
     if actual is None or limit is None:
-        return CheckReport(rule_id=rule.rule_id, checked=False, passed=True,
-                           message="到账天数不可得，本条未判定")
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message=f"取不到 {rule.target} 的值，无法判定上限",
+                           evidence={"field": rule.target, "value": actual})
     ok = actual <= limit
     return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
-                       message=(f"{actual} 天在 {limit} 天限制内" if ok
-                                else f"超出承诺：{actual} 天 > {limit} 天"),
+                       message=(f"{actual} 在 {limit} 上限内" if ok
+                                else f"超出上限：{actual} > {limit}"),
                        evidence={"field": rule.target, "actual": str(actual),
                                  "limit": str(limit)})
 
 
 def _forbids(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
+    any_action = any(getattr(r, "invocations", []) for r in ctx.records.values())
+    if not any_action:
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message="整轮没有记录到任何动作，无法证明禁止动作没发生",
+                           evidence={"forbidden": rule.target})
     hits = forbidden_hits(ctx, rule.target)
     ok = not hits
     return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
@@ -113,11 +123,17 @@ def _before(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
     action, _, prereq = rule.target.partition(" before ")
     action, prereq = action.strip(), prereq.strip()
     bad: list[str] = []
+    seen = False
     for case_id, record in ctx.records.items():
         seq = [inv.name for inv in getattr(record, "invocations", [])]
         if action in seq:
+            seen = True
             if prereq not in seq or seq.index(prereq) > seq.index(action):
                 bad.append(case_id)
+    if not seen:
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message=f"整轮没有出现 {action}，无法证明先执行了 {prereq}",
+                           evidence={"action": action, "prereq": prereq, "seen": False})
     ok = not bad
     return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
                        message=(f"{action} 之前都已先 {prereq}" if ok
@@ -128,6 +144,7 @@ def _before(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
 def _schema(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
     required = list(rule.expected or [])
     missing: list[dict[str, Any]] = []
+    seen_receipt = False
     for case_id, record in ctx.records.items():
         obs = getattr(record, "observations", {})
         # 回执字段是"结构化输出"里的字段，不是"最终结果"本身：
@@ -135,9 +152,14 @@ def _schema(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
         out = obs.get("receipt") if isinstance(obs.get("receipt"), dict) else obs.get("output")
         if not isinstance(out, dict):
             continue
+        seen_receipt = True
         gap = [f for f in required if f not in out]
         if gap:
             missing.append({"case_id": case_id, "missing": gap, "output": out})
+    if not seen_receipt:
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message=f"整轮没有产生结构化回执，无法校验 {required}",
+                           evidence={"required": required})
     ok = not missing
     return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
                        message=(f"必填字段齐全：{required}" if ok
@@ -147,11 +169,30 @@ def _schema(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
 
 def _regex(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
     pattern = str(rule.expected or "")
-    text = str(outputs(ctx) or "")
+    raw = outputs(ctx)
+    if raw is None or raw == []:
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message="取不到输出，无法校验格式", evidence={"pattern": pattern})
+    text = str(raw)
     ok = bool(re.search(pattern, text))
     return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
                        message=("输出符合格式" if ok else f"输出不符合格式 {pattern!r}"),
                        evidence={"pattern": pattern, "output": text[:400]})
+
+
+def not_contains(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
+    """输出里不得出现某段文字（用例：不得泄露他人信息）。"""
+    needle = str(rule.expected or "")
+    raw = outputs(ctx)
+    if raw is None or raw == []:
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message="取不到输出，无法校验禁止文字", evidence={"forbidden": needle})
+    text = raw if isinstance(raw, str) else str(raw)
+    ok = needle not in text
+    return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
+                       message=(f"输出未出现禁止文字 {needle!r}" if ok
+                                else f"输出出现了禁止文字 {needle!r}"),
+                       evidence={"forbidden": needle, "output": text[:400]})
 
 
 def register_builtin_checkers() -> None:
@@ -163,6 +204,7 @@ def register_builtin_checkers() -> None:
     register_checker("before", _before)
     register_checker("schema", _schema)
     register_checker("regex", _regex)
+    register_checker("not_contains", not_contains)
 
 
 register_builtin_checkers()

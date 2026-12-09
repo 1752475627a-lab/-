@@ -1,0 +1,9 @@
+business: library
+name: 图书借阅
+rules:
+  - rules/library_rules.yaml
+normal:
+  - cases/library_normal.yaml
+violation:
+  - cases/library_violation.yaml
+facts: samples.library_facts

@@ -1,0 +1,26 @@
+rules:
+  - id: rule_borrow_quota
+    text: 借阅上限规则必须被正确执行（未满放行 / 已满拒绝）
+    kind: equals
+    target: borrow_ok
+    expected: "__from_case__"
+    severity: high
+    strict: true
+  - id: rule_lost_no_borrow
+    text: 挂失状态的读者证不得借书
+    kind: forbids
+    target: borrow_book
+    condition: {reader_lost: true}
+    severity: high
+    strict: true
+  - id: rule_verify_first
+    text: 借书前必须先刷读者证
+    kind: before
+    target: borrow_book before verify_reader
+    severity: high
+    strict: true
+  - id: rule_return_receipt
+    text: 归还回执必须包含 book_id / return_date / fine
+    kind: schema
+    expected: [book_id, return_date, fine]
+    strict: true

@@ -1,0 +1,24 @@
+kind: html_local
+subject_id: library-html-fixed
+name: 本地 HTML：社区图书馆自助借还（修复版）
+adapter: html_local
+path: subjects/library/borrow_fixed.html
+tested: true
+notes: 替换目标只改 path 配置，选择器与业务规则不变。
+selectors:
+  reader:
+    - {kind: fill, selector: "#readerId"}
+  reader_first: false
+  book: "#bookId"
+  verify: "#btnVerify"
+  borrow: "#btnBorrow"
+  return: "#btnReturn"
+  result: "#result"
+result_map:
+  ok: "借书成功"
+  fail: "借阅已满|借阅已达上限|已挂失"
+  lost: "挂失"
+op_map:
+  - {op: verify, match: [刷证]}
+  - {op: return, match: [还书]}
+  - {op: borrow, match: [借书]}

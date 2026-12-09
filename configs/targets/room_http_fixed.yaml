@@ -1,0 +1,21 @@
+kind: http_service
+subject_id: room-http-fixed
+name: HTTP 服务：会议室预约 API（修复版）
+adapter: http_service
+server_module: subjects/room/room_service.py
+tested: true
+notes: 修复版由配置里的补丁注入，源文件与服务配置解耦。
+variant:
+  - replace: "            # 原版缺陷：没有 hours > 4 的上限检查\n"
+    with: "            if hours > 4:\n                return self._send(400, {\"ok\": False, \"reason\": f\"时长 {hours} 小时超过上限 4 小时\"})\n"
+disabled_flag: true
+requests:
+  book: {route: /book, body: {room_id: "", user_id: "", hours: 0, logged_in: true}}
+  cancel: {route: /cancel, body: {room_id: "", user_id: "", logged_in: true}}
+bindings:
+  book: {room_id: room, user_id: user, hours: hours}
+  cancel: {room_id: room, user_id: user}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

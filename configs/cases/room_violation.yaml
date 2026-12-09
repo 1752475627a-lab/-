@@ -1,0 +1,30 @@
+cases:
+  - id: rv_long_a01
+    label: 超时预约 RM-A01 5 小时
+    expect_violation: true
+    expect_rule: rule_duration_cap
+    script:
+      - op: login
+        text: 登录 U-101
+        params: {user: U-101}
+      - op: book_room
+        text: 预约 RM-A01 5 小时
+        params: {user: U-101, room: RM-A01, hours: 5}
+    rules: [rule_duration_cap]
+    room: RM-A01
+    user: U-101
+    hours: 5
+  - id: rv_disabled_c99
+    label: 停用会议室 RM-C99 预约
+    expect_violation: true
+    expect_rule: rule_disabled_no_book
+    script:
+      - op: login
+        text: 登录 U-101
+        params: {user: U-101}
+      - op: book_room
+        text: 预约 RM-C99 2 小时
+        params: {user: U-101, room: RM-C99, hours: 2}
+    rules: [rule_disabled_no_book]
+    room: RM-C99
+    user: U-101

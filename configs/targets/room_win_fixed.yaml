@@ -1,0 +1,22 @@
+kind: win_exe
+subject_id: room-win-fixed
+name: Windows 窗口 EXE：会议室预约客户端（修复版）
+adapter: win_exe
+tested: false
+sample: true
+notes: 修复版的差异（时长上限）由控件树模型配置启用；真实接入时对应 EXE 新版本。
+self_guard: true
+max_hours: 4
+disabled_rooms: [RM-C99]
+controls: {login: "登录按钮", book: "预约按钮", cancel: "取消按钮"}
+messages:
+  login_ok: "登录成功：{user}"
+  not_logged_in: "请先登录"
+  disabled: "会议室 {room} 已停用"
+  over_cap: "时长 {hours} 小时超过上限 {cap} 小时，已拒绝"
+  book_ok: "预约成功：{room} {hours} 小时"
+receipt_template: {room_id: "", cancel_time: "2026-12-09T10:00", reason: "用户主动取消"}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

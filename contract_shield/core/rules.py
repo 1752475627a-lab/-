@@ -51,6 +51,10 @@ class RuleEntry:
     # equals：期望值（可为字符串表达式占位）；max_days：上限天数
     expected: Any = None
     condition: Condition = field(default_factory=Condition)
+    # strict=True：本条规则在本轮必须被真正判定过（checked=True）。
+    # 取不到证据、没执行到目标动作、条件不成立，一律判"未满足"，
+    # 不再按"没判定 = 没问题"放行。验收口径由它来保证漏判不成立。
+    strict: bool = False
     severity: str = "medium"
     source: RuleSource = "spec"
     notes: str = ""
@@ -95,15 +99,29 @@ def register_checker(kind: str,
 
 
 def check(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
-    """跑一条规则：没注册判定器就不假装通过，如实标 skipped。"""
+    """跑一条规则。
+
+    strict=False（默认）：没注册判定器 / 条件不成立时如实标"未判定"，不算违规；
+    strict=True：以上情况一律判未满足（passed=False），验收里必须看得见。
+    """
     if not rule.condition.holds(ctx):
-        return CheckReport(rule_id=rule.rule_id, checked=False, passed=True,
-                           message=f"条件不成立（{rule.condition.variables}），本条不适用")
+        return CheckReport(rule_id=rule.rule_id, checked=False,
+                           passed=not rule.strict,
+                           message=(f"条件不成立（{rule.condition.variables}），本条不适用"
+                                    + ("（strict：未判定即未满足）" if rule.strict else "")))
     fn = _CHECKER_REGISTRY.get(rule.kind)
     if fn is None:
-        return CheckReport(rule_id=rule.rule_id, checked=False, passed=True,
-                           message=f"没有 kind={rule.kind} 的判定器，本条未判定")
-    return fn(rule, ctx)
+        return CheckReport(rule_id=rule.rule_id, checked=False,
+                           passed=not rule.strict,
+                           message=(f"没有 kind={rule.kind} 的判定器，本条未判定"
+                                    + ("（strict：未判定即未满足）" if rule.strict else "")))
+    report = fn(rule, ctx)
+    if rule.strict and not report.checked:
+        # 判定器自己也说"没取到证据"：strict 下不能当通过
+        return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
+                           message=f"{report.message}（strict：未判定即未满足）",
+                           evidence=report.evidence)
+    return report
 
 
 class RuleBook:
@@ -141,8 +159,9 @@ CHECKERS = _CHECKER_REGISTRY
 
 def make_rule(text: str, kind: RuleKind, *, target: str = "", expected: Any = None,
               condition: dict[str, Any] | None = None, rule_id: str | None = None,
-              severity: str = "medium", notes: str = "") -> RuleEntry:
+              severity: str = "medium", notes: str = "",
+              strict: bool = False) -> RuleEntry:
     rid = rule_id or "rule_" + re.sub(r"\W+", "_", text)[:16].strip("_") or "rule"
     return RuleEntry(rule_id=rid, text=text, kind=kind, target=target, expected=expected,
-                     condition=Condition(dict(condition or {})), severity=severity,
-                     notes=notes)
+                     condition=Condition(dict(condition or {})), strict=strict,
+                     severity=severity, notes=notes)

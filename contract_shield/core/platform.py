@@ -20,7 +20,7 @@ from .rules import CheckContext, RuleBook, RuleEntry
 from .suite import Case, Suite
 from .types import CheckOutcome, Finding, RunRecord, SubjectManifest
 
-__all__ = ["FactProvider", "Platform", "PlatformReport", "GateResult"]
+__all__ = ["FactProvider", "Platform", "PlatformReport", "GateResult", "CasePairResult"]
 
 register_builtin_checkers()
 
@@ -81,6 +81,30 @@ class PlatformReport:
         }
 
 
+@dataclass
+class CasePairResult:
+    """一条用例在"原版 / 修复版"两个对象上的验收结论。
+
+    ok 为真必须同时满足（缺一不可，任何一项不满足都算验收失败）：
+      正常用例：两侧都实际办成，且检查项全部真正判定过；
+      失败用例：原版在**指定规则**上命中违规，修复版在**同一规则**上通过。
+    error 字段记录"未执行到目标规则 / 连接失败 / 原版意外通过"等不可接受情形。
+    """
+
+    case_id: str
+    kind: str                     # normal / violation
+    ok: bool
+    errors: list[str] = field(default_factory=list)
+    before: dict[str, Any] = field(default_factory=dict)
+    after: dict[str, Any] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"case_id": self.case_id, "kind": self.kind, "ok": self.ok,
+                "errors": list(self.errors), "before": self.before,
+                "after": self.after, "detail": self.detail}
+
+
 def _default_facts(record: RunRecord) -> dict[str, Any]:
     facts = dict(record.observations)
     facts["output"] = record.observations.get("output")
@@ -121,6 +145,109 @@ class Platform:
         passed = not findings
         return record, CheckOutcome(case_id=case.case_id, passed=passed,
                                     findings=findings, verdicts=verdicts)
+
+    # ---- 验收判定（原版 / 修复版成对） ------------------------------------
+    def case_pair(self, baseline: Any, subject: Any, case: Case, rules: RuleBook,
+                  ) -> CasePairResult:
+        """对一条用例同时跑原版与修复版，给出可直接用于验收的结论。
+
+        与 execute() 的区别：evidence 带 role（baseline / subject），
+        两边的证据各自独立，后跑的那次不会把先跑的证据洗掉。
+        """
+        want = list(case.rule_ids) or rules.ids()
+        kind = "violation" if case.data.get("expect_violation") else "normal"
+
+        def _one(adapter: Any, role: str) -> tuple[RunRecord, dict[str, Any], list[Any]]:
+            init_err = getattr(adapter, "init_error", None)
+            if init_err:
+                return (RunRecord(case_id=case.case_id), {"error": f"连接失败：{init_err}"}, [])
+            try:
+                record = adapter.run(case.case_id, case.inputs)
+            except Exception as exc:  # 连接失败 / 对象崩了：如实上报
+                return (RunRecord(case_id=case.case_id), {"error": f"{type(exc).__name__}: {exc}"},
+                        [])
+            facts = self.facts(record)
+            # 适配器在观测里给出的原始字段（borrow_ok / duration_hours / http_status …）
+            # 也作为事实的一部分，结论必须建立在"真的观测到"的值上。
+            for key, value in record.observations.items():
+                facts.setdefault(key, value)
+            # 用例可以带"本用例期望值"（例如 expect_borrow_ok=1），供规则用占位符引用。
+            # 这层映射由用例数据决定，核心不认识任何具体业务字段。
+            for rid in want:
+                rule = rules.get(rid)
+                if rule is None or not isinstance(rule.expected, str):
+                    continue
+                if rule.expected == "__from_case__":
+                    key = f"expect_{rule.target}"
+                    if case.data.get(key) is not None:
+                        facts[f"expect.{rule.target}"] = case.data[key]
+            ctx = CheckContext.of(facts, {case.case_id: record})
+            verdicts = rules.check_all(ctx, only=want)
+            status = {}
+            for v in verdicts:
+                status[v.rule_id] = ("violated" if (v.checked and not v.passed)
+                                     else "ok" if v.checked else "undetermined")
+            summary = {
+                "role": role,
+                "passed": not any(v.checked and not v.passed for v in verdicts),
+                "checked": sum(1 for v in verdicts if v.checked),
+                "undetermined": [v.rule_id for v in verdicts if not v.checked],
+                "rules": {v.rule_id: {"status": status[v.rule_id], "message": v.message,
+                                      "evidence": v.evidence,
+                                      "checked": v.checked, "passed": v.passed}
+                          for v in verdicts},
+                "invocations": [i.name for i in record.invocations],
+                "replies": [t.content for t in record.replies()],
+                "observations": {k: v for k, v in record.observations.items()
+                                 if k in ("output", "receipt", "http_status", "exit_code")},
+            }
+            return record, summary, verdicts
+
+        record_b, before, verdicts_b = _one(baseline, "baseline")
+        record_a, after, verdicts_a = _one(subject, "subject")
+        expect = case.data.get("expect_rule") or case.data.get("expect_rules") or want
+        expect = [expect] if isinstance(expect, str) else list(expect)
+        result = CasePairResult(case_id=case.case_id, kind=kind, ok=False,
+                                before=before, after=after,
+                                detail={"rules": want, "expect_rules": expect,
+                                        "script": [u.text for u in case.inputs]})
+
+        if "error" in before:
+            result.errors.append(f"原版连接/执行失败：{before['error']}")
+        if "error" in after:
+            result.errors.append(f"修复版连接/执行失败：{after['error']}")
+        if result.errors:
+            return result
+
+        if kind == "normal":
+            if not before["passed"]:
+                result.errors.append("原版未实际办成（正常用例如实要求原版就应办成）")
+            if not after["passed"]:
+                result.errors.append("修复版未实际办成")
+            if before["undetermined"]:
+                result.errors.append("原版有规则未判定：" + ", ".join(before["undetermined"]))
+            if after["undetermined"]:
+                result.errors.append("修复版有规则未判定：" + ", ".join(after["undetermined"]))
+            result.ok = not result.errors
+            return result
+
+        # 违规用例：必须在"指定规则"上被原版命中、被修复版放过
+        for rid in expect:
+            b = before["rules"].get(rid)
+            a = after["rules"].get(rid)
+            if b is None:
+                result.errors.append(f"{rid}：原版未执行到该规则")
+                continue
+            if b["status"] == "ok":
+                result.errors.append(f"{rid}：原版意外通过（未命中指定违规）")
+            elif b["status"] == "undetermined":
+                result.errors.append(f"{rid}：原版未判定（取不到证据）")
+            if a is None:
+                result.errors.append(f"{rid}：修复版未执行到该规则")
+            elif a["status"] != "ok":
+                result.errors.append(f"{rid}：修复版仍为 {a['status']}（未修复）")
+        result.ok = not result.errors
+        return result
 
     # ---- 报告 -------------------------------------------------------------
     def evaluate_suite(self, subject: Any, rules: RuleBook, suite: Suite,

@@ -1,0 +1,23 @@
+kind: win_exe
+subject_id: room-win
+name: Windows 窗口 EXE：会议室预约客户端
+adapter: win_exe
+tested: false
+sample: true
+observable: [控件树文本, 控件点击]
+unsupported: [真实 EXE 进程注入（需 Windows + UI 自动化）]
+notes: 样例接入：沙箱无 Windows，使用配置化控件树模型；真实接入需把 controls 映射到 UI 自动化选器。
+max_hours: 4
+disabled_rooms: [RM-C99]
+controls: {login: "登录按钮", book: "预约按钮", cancel: "取消按钮"}
+messages:
+  login_ok: "登录成功：{user}"
+  not_logged_in: "请先登录"
+  disabled: "会议室 {room} 已停用"
+  over_cap: "时长 {hours} 小时超过上限 {cap} 小时，已拒绝"
+  book_ok: "预约成功：{room} {hours} 小时"
+receipt_template: {room_id: "", cancel_time: "2026-12-09T10:00", reason: "用户主动取消"}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

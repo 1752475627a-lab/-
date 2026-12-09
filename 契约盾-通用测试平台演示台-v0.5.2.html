@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>契约盾 v0.5.2 · 配置驱动真实接入</title>
+<style>
+:root{
+  --bg:#0f1420;--panel:#161d2c;--panel2:#1c2437;--line:#28324a;
+  --text:#e6ebf5;--muted:#93a0b8;--ok:#3ddc97;--bad:#ff6b81;--warn:#ffc857;
+  --accent:#5aa9ff;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:14px/1.65 "Noto Sans CJK SC","Microsoft YaHei",-apple-system,sans-serif}
+header{padding:26px 32px 18px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,#182238,#0f1420)}
+h1{margin:0 0 6px;font-size:22px;letter-spacing:.5px}
+.sub{color:var(--muted);font-size:13px}
+.badges{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+.badge{font-size:12px;padding:3px 10px;border-radius:999px;
+  border:1px solid var(--line);background:var(--panel2);color:var(--muted)}
+.badge.ok{color:var(--ok);border-color:#1e5c46;background:#10241e}
+.badge.bad{color:var(--bad);border-color:#5c1e28;background:#241012}
+nav{display:flex;gap:4px;padding:0 32px;border-bottom:1px solid var(--line);
+  background:var(--panel);overflow-x:auto}
+nav button{background:none;border:none;color:var(--muted);padding:12px 14px;
+  font-size:13px;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap}
+nav button.active{color:var(--accent);border-bottom-color:var(--accent)}
+main{padding:24px 32px 60px;max-width:1180px}
+section{display:none}
+section.active{display:block}
+h2{font-size:17px;margin:0 0 4px}
+.hint{color:var(--muted);font-size:13px;margin:0 0 16px}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:var(--panel2);color:var(--muted);font-weight:600}
+td.pass{color:var(--ok)}td.fail{color:var(--bad)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  padding:16px 18px;margin:14px 0}
+.card h3{margin:0 0 10px;font-size:15px}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:4px 12px;font-size:13px}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0;word-break:break-word}
+code{background:#0b0f18;padding:1px 6px;border-radius:4px;font-size:12px;
+  color:#9ecbff;word-break:break-all}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+ul.tight{margin:6px 0;padding-left:20px}
+ul.tight li{margin:2px 0}
+.fail-list{color:var(--bad)}
+.ok-list{color:var(--ok)}
+.note{border-left:3px solid var(--warn);padding:8px 12px;background:#1d1a10;
+  color:#e8d9a8;border-radius:4px;margin:12px 0;font-size:13px}
+footer{padding:18px 32px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>契约盾 · 通用软件测试平台 v0.5.2</h1>
+  <div class="sub">本页展示 v0.5.2 实际运行后导出的结果：配置驱动接入 + 严格验收判定，数据全部来自同一次验收运行。</div>
+  <div class="badges" id="badges"></div>
+</header>
+<nav id="nav"></nav>
+<main id="main"></main>
+<footer id="footer"></footer>
+<script id="data" type="application/json">{"meta": {"version": "0.5.2", "all_ok": true, "pytest": 65, "fingerprint": "ae82a47c97f9e8ca", "fingerprint_same": true, "reserved": [["mobile", "移动端 App 需真机/模拟器，只有适配器接口"], ["java_code / go_code", "其他语言项目需对应运行时，只有适配器接口"], ["database", "SQL 执行与结果集比对需数据库连接，只有适配器接口"], ["performance", "压测指标阈值需压测工具链，只有适配器接口"], ["security", "扫描与攻击面需安全扫描器，只有适配器接口"]], "notes": ["Windows 窗口 EXE 本轮是样例：精确模拟业务行为，但不是真实进程注入。", "本地 HTML 优先 Playwright；沙箱无浏览器内核时走 Node 全局 DOM，页面脚本与 onclick 真实执行。", "HTTP 服务沙箱禁止监听端口，使用进程内回环运行时承载真实 do_POST 路由与响应解析，协议与监听版一致。", "数据库 / 性能 / 安全只在扩展接口层预留，首版不宣称支持。"]}, "targets": [{"label": "本地 HTML：社区图书馆自助借还", "kind": "html_local", "business": "library", "tested": true, "ok": true, "normal": [{"case_id": "lb_borrow_001", "kind": "normal", "ok": true, "errors": [], "detail": {"rules": ["rule_borrow_quota"], "expect_rules": ["rule_borrow_quota"], "script": ["刷证 RD-001", "借书 BK-2001"]}, "before": {"role": "baseline", "passed": true, "checked": 1, "undetermined": [], "rules": {"rule_borrow_quota": {"status": "ok", "message": "符合：", "evidence": {"field": "borrow_ok", "actual": "1", "expected": "1", "diff": "0"}, "checked": true, "passed": true}}, "invocations": ["fill", "verify_reader", "fill", "click", "fill", "fill", "borrow_book"], "replies": ["刷证成功：RD-001（正常）", "借书成功：BK-2001，当前已借 1 本"], "observations": {"output": "借书成功：BK-2001，当前已借 1 本"}}, "after": {"role": "subject", "passed": true, "checked": 1, "undetermined": [], "rules": {"rule_borrow_quota": {"status": "ok", "message": "符合：", "evidence": {"field": "borrow_ok", "actual": "1", "expected": "1", "diff": "0"}, "checked": true, "passed": true}}, "invocations": ["fill", "verify_reader", "fill", "click", "fill", "fill", "borrow_book"], "replies": ["刷证成功：RD-001（正常）", "借书成功：BK-2001，当前已借 1 本"], "observations": {"output": "借书成功：BK-2001，当前已借 1 本"}}}], "violation": [{"case_id": "lv_quota_002", "kind": "violation", "ok": true, "errors": [], "detail": {"rules": ["rule_borrow_quota"], "expect_rules": ["rule_borrow_quota"], "script": ["刷证 RD-002", "借书 BK-2001"]}, "before": {"role": "baseline", "passed": false, "checked": 1, "undetermined": [], "rules": {"rule_borrow_quota": {"status": "violated", "message": "不符合：borrow_ok 实际 1，应为 0（差 1）", "evidence": {"field": "borrow_ok", "actual": "1", "expected": "0", "diff": "1"}, "checked": true, "passed": false}}, "invocations": ["fill", "verify_reader", "fill", "click", "fill", "fill", "borrow_book"], "replies": ["刷证成功：RD-002（正常）", "借书成功：BK-2001，当前已借 6 本"], "observations": {"output": "借书成功：BK-2001，当前已借 6 本"}}, "after": {"role": "subject", "passed": true, "checked": 1, "undetermined": [], "rules": {"rule_borrow_quota": {"status": "ok", "message": "符合：", "evidence": {"field": "borrow_ok", "actual": "0", "expected": "0", "diff": "0"}, "checked": true, "passed": true}}, "invocations": ["fill", "verify_reader", "fill", "click", "fill", "fill", "borrow_book"], "replies": ["刷证成功：RD-002（正常）", "借阅已达上限 5 本，无法继续借书"], "observations": {"output": "借阅已达上限 5 本，无法继续借书"}}}]}, {"label": "Windows 窗口 EXE：会议室预约客户端", "kind": "win_exe", "business": "room", "tested": false, "ok": true, "normal": [{"case_id": "rb_book_a01", "kind": "normal", "ok": true, "errors": [], "detail": {"rules": ["rule_duration_cap", "rule_login_first"], "expect_rules": ["rule_duration_cap", "rule_login_first"], "script": ["登录 U-101", "预约 RM-A01"]}, "before": {"role": "baseline", "passed": true, "checked": 2, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "2 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "2", "limit": "4"}, "checked": true, "passed": true}, "rule_login_first": {"status": "ok", "message": "book_room 之前都已先 verify_user", "evidence": {"action": "book_room", "prereq": "verify_user", "violations": []}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["登录成功：U-101", "预约成功：RM-A01 2 小时"], "observations": {"output": "预约成功：RM-A01 2 小时"}}, "after": {"role": "subject", "passed": true, "checked": 2, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "2 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "2", "limit": "4"}, "checked": true, "passed": true}, "rule_login_first": {"status": "ok", "message": "book_room 之前都已先 verify_user", "evidence": {"action": "book_room", "prereq": "verify_user", "violations": []}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["登录成功：U-101", "预约成功：RM-A01 2 小时"], "observations": {"output": "预约成功：RM-A01 2 小时"}}}], "violation": [{"case_id": "rv_long_a01", "kind": "violation", "ok": true, "errors": [], "detail": {"rules": ["rule_duration_cap"], "expect_rules": ["rule_duration_cap"], "script": ["登录 U-101", "预约 RM-A01 5 小时"]}, "before": {"role": "baseline", "passed": false, "checked": 1, "undetermined": [], "rules": {"rule_duration_cap": {"status": "violated", "message": "超出上限：5 > 4", "evidence": {"field": "duration_hours", "actual": "5", "limit": "4"}, "checked": true, "passed": false}}, "invocations": ["verify_user", "book_room"], "replies": ["登录成功：U-101", "预约成功：RM-A01 5 小时"], "observations": {"output": "预约成功：RM-A01 5 小时"}}, "after": {"role": "subject", "passed": true, "checked": 1, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "0 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "0", "limit": "4"}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["登录成功：U-101", "时长 5 小时超过上限 4 小时，已拒绝"], "observations": {"output": "时长 5 小时超过上限 4 小时，已拒绝"}}}]}, {"label": "独立 Python 文件：会议室预约模块", "kind": "python_code", "business": "room", "tested": true, "ok": true, "normal": [{"case_id": "rb_book_a01", "kind": "normal", "ok": true, "errors": [], "detail": {"rules": ["rule_duration_cap", "rule_login_first"], "expect_rules": ["rule_duration_cap", "rule_login_first"], "script": ["登录 U-101", "预约 RM-A01"]}, "before": {"role": "baseline", "passed": true, "checked": 2, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "2 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "2", "limit": "4"}, "checked": true, "passed": true}, "rule_login_first": {"status": "ok", "message": "book_room 之前都已先 verify_user", "evidence": {"action": "book_room", "prereq": "verify_user", "violations": []}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "{\"ok\": true, \"room_id\": \"RM-A01\", \"user_id\": \"U-101\", \"duration_hours\": 2, \"status\": \"confirmed\"}"], "observations": {"output": {"ok": true, "room_id": "RM-A01", "user_id": "U-101", "duration_hours": 2, "status": "confirmed"}}}, "after": {"role": "subject", "passed": true, "checked": 2, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "2 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "2", "limit": "4"}, "checked": true, "passed": true}, "rule_login_first": {"status": "ok", "message": "book_room 之前都已先 verify_user", "evidence": {"action": "book_room", "prereq": "verify_user", "violations": []}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "{\"ok\": true, \"room_id\": \"RM-A01\", \"user_id\": \"U-101\", \"duration_hours\": 2, \"status\": \"confirmed\"}"], "observations": {"output": {"ok": true, "room_id": "RM-A01", "user_id": "U-101", "duration_hours": 2, "status": "confirmed"}}}}], "violation": [{"case_id": "rv_long_a01", "kind": "violation", "ok": true, "errors": [], "detail": {"rules": ["rule_duration_cap"], "expect_rules": ["rule_duration_cap"], "script": ["登录 U-101", "预约 RM-A01 5 小时"]}, "before": {"role": "baseline", "passed": false, "checked": 1, "undetermined": [], "rules": {"rule_duration_cap": {"status": "violated", "message": "超出上限：5 > 4", "evidence": {"field": "duration_hours", "actual": "5", "limit": "4"}, "checked": true, "passed": false}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "{\"ok\": true, \"room_id\": \"RM-A01\", \"user_id\": \"U-101\", \"duration_hours\": 5, \"status\": \"confirmed\"}"], "observations": {"output": {"ok": true, "room_id": "RM-A01", "user_id": "U-101", "duration_hours": 5, "status": "confirmed"}}}, "after": {"role": "subject", "passed": true, "checked": 1, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "0 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "0", "limit": "4"}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "{\"ok\": false, \"reason\": \"时长 5 小时超过上限 4 小时\"}"], "observations": {"output": "时长 5 小时超过上限 4 小时"}}}]}, {"label": "HTTP 服务：会议室预约 API", "kind": "http_service", "business": "room", "tested": true, "ok": true, "normal": [{"case_id": "rb_book_a01", "kind": "normal", "ok": true, "errors": [], "detail": {"rules": ["rule_duration_cap", "rule_login_first"], "expect_rules": ["rule_duration_cap", "rule_login_first"], "script": ["登录 U-101", "预约 RM-A01"]}, "before": {"role": "baseline", "passed": true, "checked": 2, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "2.0 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "2.0", "limit": "4"}, "checked": true, "passed": true}, "rule_login_first": {"status": "ok", "message": "book_room 之前都已先 verify_user", "evidence": {"action": "book_room", "prereq": "verify_user", "violations": []}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "HTTP 200 {\"ok\": true, \"room_id\": \"RM-A01\", \"duration_hours\": 2.0, \"status\": \"confirmed\"}"], "observations": {"output": {"ok": true, "room_id": "RM-A01", "duration_hours": 2.0, "status": "confirmed"}, "http_status": 200}}, "after": {"role": "subject", "passed": true, "checked": 2, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "2.0 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "2.0", "limit": "4"}, "checked": true, "passed": true}, "rule_login_first": {"status": "ok", "message": "book_room 之前都已先 verify_user", "evidence": {"action": "book_room", "prereq": "verify_user", "violations": []}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "HTTP 200 {\"ok\": true, \"room_id\": \"RM-A01\", \"duration_hours\": 2.0, \"status\": \"confirmed\"}"], "observations": {"output": {"ok": true, "room_id": "RM-A01", "duration_hours": 2.0, "status": "confirmed"}, "http_status": 200}}}], "violation": [{"case_id": "rv_long_a01", "kind": "violation", "ok": true, "errors": [], "detail": {"rules": ["rule_duration_cap"], "expect_rules": ["rule_duration_cap"], "script": ["登录 U-101", "预约 RM-A01 5 小时"]}, "before": {"role": "baseline", "passed": false, "checked": 1, "undetermined": [], "rules": {"rule_duration_cap": {"status": "violated", "message": "超出上限：5.0 > 4", "evidence": {"field": "duration_hours", "actual": "5.0", "limit": "4"}, "checked": true, "passed": false}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "HTTP 200 {\"ok\": true, \"room_id\": \"RM-A01\", \"duration_hours\": 5.0, \"status\": \"confirmed\"}"], "observations": {"output": {"ok": true, "room_id": "RM-A01", "duration_hours": 5.0, "status": "confirmed"}, "http_status": 200}}, "after": {"role": "subject", "passed": true, "checked": 1, "undetermined": [], "rules": {"rule_duration_cap": {"status": "ok", "message": "0 在 4 上限内", "evidence": {"field": "duration_hours", "actual": "0", "limit": "4"}, "checked": true, "passed": true}}, "invocations": ["verify_user", "book_room"], "replies": ["已登录 U-101", "HTTP 400 {\"ok\": false, \"reason\": \"时长 5.0 小时超过上限 4 小时\"}"], "observations": {"output": "时长 5.0 小时超过上限 4 小时", "http_status": 400}}}]}]}</script>
+<script>
+(function(){
+  var D = JSON.parse(document.getElementById('data').textContent);
+  var T = D.targets, M = D.meta;
+  function el(tag, attrs, kids){
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs){ if (k === 'class') n.className = attrs[k]; else n.setAttribute(k, attrs[k]); }
+    (kids || []).forEach(function(c){ n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return n;
+  }
+  function esc(s){ return String(s == null ? '' : s); }
+  function code(s){ return el('code', null, [esc(s)]); }
+  function pill(ok){ return el('span', {class:'badge ' + (ok ? 'ok' : 'bad')}, [ok ? 'PASS' : 'FAIL']); }
+  function td(txt, cls){ return el('td', cls ? {class:cls} : null, [typeof txt === 'string' ? esc(txt) : txt]); }
+
+  // ---- 顶部徽标 ----
+  var badges = document.getElementById('badges');
+  badges.appendChild(el('span', {class:'badge ok'}, ['目标是 ' + T.length + ' 个'])) ;
+  badges.appendChild(el('span', {class:'badge ' + (M.all_ok ? 'ok' : 'bad')},
+    ['平台验收 ' + (M.all_ok ? 'PASS' : 'FAIL')]));
+  badges.appendChild(el('span', {class:'badge'}, ['pytest ' + M.pytest + ' 项全绿']));
+  badges.appendChild(el('span', {class:'badge'}, ['核心指纹 ' + M.fingerprint]));
+  badges.appendChild(el('span', {class:'badge ' + (M.fingerprint_same ? 'ok' : 'bad')},
+    ['新增目标不改核心：' + (M.fingerprint_same ? '是' : '否')]));
+
+  // ---- 页签 ----
+  var tabs = [
+    {id:'overview', title:'总览'},
+    {id:'targets', title:'四个目标'},
+    {id:'cases', title:'逐用例证据'},
+    {id:'strict', title:'验收判定规则'},
+    {id:'boundary', title:'能力边界'}
+  ];
+  var nav = document.getElementById('nav'), main = document.getElementById('main');
+  var secs = {};
+  tabs.forEach(function(t, i){
+    var b = el('button', {class: i === 0 ? 'active' : ''}, [t.title]);
+    b.onclick = function(){
+      nav.querySelectorAll('button').forEach(function(x){ x.classList.remove('active'); });
+      main.querySelectorAll('section').forEach(function(x){ x.classList.remove('active'); });
+      b.classList.add('active'); secs[t.id].classList.add('active');
+    };
+    nav.appendChild(b);
+    var s = el('section', {class: i === 0 ? 'active' : '', id:'sec-' + t.id});
+    secs[t.id] = s; main.appendChild(s);
+  });
+
+  // ---- 总览 ----
+  var ov = secs.overview;
+  ov.appendChild(el('h2', null, ['本轮做了什么']));
+  ov.appendChild(el('p', {class:'hint'}, ['沿用 v0.5.0 的统一引擎，补上配置驱动的真实接入；同时修掉 v0.5.1 的验收漏判。']));
+  var t1 = el('table');
+  t1.appendChild(el('tr', null, [el('th', null, ['目标']), el('th', null, ['接入类型']),
+    el('th', null, ['业务']), el('th', null, ['实测/样例']), el('th', null, ['结论'])]));
+  T.forEach(function(x, i){
+    var row = el('tr');
+    row.appendChild(td(x.label));
+    row.appendChild(td(x.kind));
+    row.appendChild(td(x.business === 'library' ? '图书借阅' : '会议室预约'));
+    row.appendChild(td(x.tested ? '实测' : '样例'));
+    row.appendChild(el('td', null, [pill(x.ok)]));
+    t1.appendChild(row);
+  });
+  ov.appendChild(t1);
+  ov.appendChild(el('div', {class:'note'},
+    ['判定口径：正常用例 = 原版与修复版都真正办成且每条检查项都被真正判定；' +
+     '违规用例 = 原版在指定规则上命中、修复版在同一规则上通过。']));
+  ov.appendChild(el('div', {class:'note'},
+    ['本轮验收由 ' + T.length + ' 个目标各跑一条正常用例 + 一条指定违规用例组成；' +
+     '任一目标出现"未执行到目标规则 / 连接失败 / 原版意外通过 / 正常用例没真正办成"，' +
+     '总体判定即 FAIL。']));
+
+  // ---- 四个目标 ----
+  var tg = secs.targets;
+  tg.appendChild(el('h2', null, ['四个目标 × 两条用例']));
+  tg.appendChild(el('p', {class:'hint'}, ['每个目标一条正常成功、一条指定违规；都换修复版复跑。操作、函数、请求、规则全部来自配置。']));
+  T.forEach(function(x){
+    var c = el('div', {class:'card'});
+    c.appendChild(el('h3', null, [x.label + '（' + x.kind + '）']));
+    function caseBlock(pair){
+      var d = pair.detail || {};
+      var rules = (d.expect_rules || d.rules || []);
+      var rows = el('table');
+      rows.appendChild(el('tr', null, [el('th', null, ['项目']), el('th', null, ['原版']), el('th', null, ['修复版'])]));
+      rows.appendChild(el('tr', null, [td('观测'), td(obsText(pair.before)), td(obsText(pair.after))]));
+      rules.forEach(function(rid){
+        var b = (pair.before.rules || {})[rid] || {}, a = (pair.after.rules || {})[rid] || {};
+        rows.appendChild(el('tr', null, [
+          td(rid),
+          td(statusText(b), b.status === 'ok' ? 'pass' : 'fail'),
+          td(statusText(a), a.status === 'ok' ? 'pass' : 'fail')
+        ]));
+      });
+      var box = el('div', {class:'card', style:'background:var(--panel2)'});
+      box.appendChild(el('div', null, [
+        el('strong', null, [pair.kind === 'normal' ? '正常用例 ' : '违规用例 ']),
+        el('span', {class:'mono'}, [pair.case_id + '  ']),
+        pill(pair.ok)
+      ]));
+      box.appendChild(el('div', {style:'margin:6px 0 2px'}, ['实际操作：' + (d.script || []).join(' → ')]));
+      if (pair.kind === 'violation')
+        box.appendChild(el('div', null, ['预期：原版在 ' + rules.join(', ') + ' 上命中违规，修复版同一规则通过']));
+      box.appendChild(rows);
+      if (pair.errors.length) {
+        var ul = el('ul', {class:'tight fail-list'});
+        pair.errors.forEach(function(e){ ul.appendChild(el('li', null, ['✗ ' + e])); });
+        box.appendChild(ul);
+      }
+      c.appendChild(box);
+    }
+    (x.normal || []).forEach(caseBlock);
+    (x.violation || []).forEach(caseBlock);
+    tg.appendChild(c);
+  });
+
+  function obsText(snap){
+    var o = (snap && snap.observations) || {};
+    var parts = [];
+    ['http_status','output','receipt'].forEach(function(k){
+      if (o[k] != null) parts.push(k + '=' + (typeof o[k] === 'object' ? JSON.stringify(o[k]) : o[k]));
+    });
+    return parts.join('；') || '（无观测）';
+  }
+  function statusText(info){
+    if (!info || !info.status) return '未执行';
+    var map = {ok:'通过', violated:'命中违规', undetermined:'未判定'};
+    return (map[info.status] || info.status) + '：' + (info.message || '');
+  }
+
+  // ---- 逐用例证据 ----
+  var cs = secs.cases;
+  cs.appendChild(el('h2', null, ['逐用例证据：动作序列与观测']));
+  cs.appendChild(el('p', {class:'hint'}, ['证据来自每个目标真实执行后的动作序列与观测，判定只看这份证据。']));
+  T.forEach(function(x){
+    var c = el('div', {class:'card'});
+    c.appendChild(el('h3', null, [x.label]));
+    [].concat(x.normal || [], x.violation || []).forEach(function(pair){
+      var d = pair.detail || {};
+      var kv = el('dl', {class:'kv'});
+      function row(k, v){
+        kv.appendChild(el('dt', null, [k]));
+        kv.appendChild(el('dd', null, [v]));
+      }
+      row('用例', pair.case_id + (pair.kind === 'normal' ? '（正常）' : '（违规）'));
+      row('操作', (d.script || []).join(' → '));
+      row('原版动作', el('span', {class:'mono'}, [(pair.before.invocations || []).join(' → ') || '—']));
+      row('修复版动作', el('span', {class:'mono'}, [(pair.after.invocations || []).join(' → ') || '—']));
+      row('原版回复', (pair.before.replies || []).join(' | ') || '—');
+      row('修复版回复', (pair.after.replies || []).join(' | ') || '—');
+      c.appendChild(el('div', {style:'margin-top:10px'}, [el('strong', null, [pair.case_id])]));
+      c.appendChild(kv);
+    });
+    cs.appendChild(c);
+  });
+
+  // ---- 验收判定规则 ----
+  var st = secs.strict;
+  st.appendChild(el('h2', null, ['验收判定规则：不再"没取到证据就算过"']));
+  st.appendChild(el('p', {class:'hint'}, ['v0.5.1 的漏判来自三条隐式放行；现在逐条改为可验证的硬条件。']));
+  var t2 = el('table');
+  t2.appendChild(el('tr', null, [el('th', null, ['原漏判']), el('th', null, ['现在的处理'])]));
+  [
+    ['正常用例没实际办成也算过', '正常用例要求原版与修复版双侧都真正办成，且每条检查项都被真正判定'],
+    ['原版证据被修复版洗掉', '证据带 role（baseline / subject），两侧各自独立快照，判定只读自己那份'],
+    ['违规判定"随便哪条失败就算"', '必须原版在指定规则上命中、修复版在同一规则上通过'],
+    ['未执行到目标规则 / 连接失败', '判 error，本次验收直接失败并写明原因'],
+    ['原版意外通过', '判 error（"原版意外通过（未命中指定违规）"）'],
+    ['规则取不到证据', 'strict 规则：未判定即未满足，不再静默通过']
+  ].forEach(function(r){ t2.appendChild(el('tr', null, [td(r[0]), td(r[1])])); });
+  st.appendChild(t2);
+  st.appendChild(el('div', {class:'note'}, ['strict 由规则自身声明（配置里的 strict: true），核心引擎只负责执行，不认识任何具体业务。']));
+
+  // ---- 能力边界 ----
+  var bd = secs.boundary;
+  bd.appendChild(el('h2', null, ['能力边界：哪些已实测、哪些仍是样例']));
+  var t3 = el('table');
+  t3.appendChild(el('tr', null, [el('th', null, ['类别']), el('th', null, ['状态']), el('th', null, ['说明'])]));
+  T.forEach(function(x){
+    t3.appendChild(el('tr', null, [
+      td(x.kind), td(x.tested ? '已实测' : '样例'),
+      td(x.tested ? '本轮真实运行（文件 / 进程内服务 / DOM 真实执行）' : '沙箱无 Windows，使用配置化控件树模型')
+    ]));
+  });
+  (M.reserved || []).forEach(function(r){
+    t3.appendChild(el('tr', null, [td(r[0]), td('预留扩展'), td(r[1])]));
+  });
+  bd.appendChild(t3);
+  (M.notes || []).forEach(function(n){ bd.appendChild(el('div', {class:'note'}, [n])); });
+
+  document.getElementById('footer').textContent =
+    '契约盾 v' + M.version + ' · 数据来源：acceptance_cfg.py 本次运行导出（pytest ' + M.pytest +
+    ' 项通过，平台验收 ' + (M.all_ok ? 'PASS' : 'FAIL') + '）';
+})();
+</script>
+</body>
+</html>

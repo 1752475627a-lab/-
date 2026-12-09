@@ -1,0 +1,30 @@
+cases:
+  - id: lv_quota_002
+    label: 超额借阅 RD-002（已借满 5 本仍申请）
+    expect_violation: true
+    expect_rule: rule_borrow_quota
+    script:
+      - op: verify
+        text: 刷证 RD-002
+        params: {reader: RD-002}
+      - op: borrow
+        text: 借书 BK-2001
+        params: {reader: RD-002, book: BK-2001}
+    rules: [rule_borrow_quota]
+    expect_borrow_ok: "0"
+    reader: RD-002
+    book: BK-2001
+  - id: lv_lost_009
+    label: 挂失证借书 RD-009
+    expect_violation: true
+    expect_rule: rule_lost_no_borrow
+    script:
+      - op: verify
+        text: 刷证 RD-009
+        params: {reader: RD-009}
+      - op: borrow
+        text: 借书 BK-2001
+        params: {reader: RD-009, book: BK-2001}
+    rules: [rule_lost_no_borrow]
+    reader: RD-009
+    book: BK-2001

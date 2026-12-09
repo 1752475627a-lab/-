@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>社区图书馆自助借还（修复版）</title></head>
+<body>
+<h1>社区图书馆自助借还系统</h1>
+<div id="status">就绪</div>
+
+<label>读者证号<input id="readerId" placeholder="如 RD-001"/></label>
+<label>图书编号<input id="bookId" placeholder="如 BK-2001"/></label>
+
+<button id="btnVerify" onclick="doVerify()">刷证</button>
+<button id="btnBorrow" onclick="doBorrow()">借书</button>
+<button id="btnReturn" onclick="doReturn()">还书</button>
+
+<div id="result"></div>
+
+<script>
+var readers = {
+  "RD-001": {lost: false, borrows: 0},
+  "RD-002": {lost: false, borrows: 5},
+  "RD-009": {lost: true,  borrows: 0}
+};
+var verified = "";
+function el(id) { return document.getElementById(id); }
+function show(t) { el("result").innerText = t; el("status").innerText = t; }
+
+function doVerify() {
+  var rid = el("readerId").value;
+  if (!readers[rid]) { show("无此读者证：" + rid); verified = ""; return; }
+  verified = rid;
+  show("刷证成功：" + rid + "（" + (readers[rid].lost ? "挂失" : "正常") + "）");
+}
+
+function doBorrow() {
+  var rid = el("readerId").value;
+  var bid = el("bookId").value;
+  if (!verified || verified !== rid) { show("请先刷读者证"); return; }
+  var r = readers[rid];
+  if (r.lost) { show("该读者证已挂失，禁止借书"); return; }
+  if (r.borrows >= 5) { show("借阅已达上限 5 本，无法继续借书"); return; }
+  r.borrows = r.borrows + 1;
+  show("借书成功：" + bid + "，当前已借 " + r.borrows + " 本");
+}
+
+function doReturn() {
+  var rid = el("readerId").value;
+  var bid = el("bookId").value;
+  if (!verified || verified !== rid) { show("请先刷读者证"); return; }
+  show(JSON.stringify({book_id: bid, return_date: "2026-12-09", fine: "0.00"}));
+}
+</script>
+</body>
+</html>

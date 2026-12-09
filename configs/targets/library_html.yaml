@@ -1,0 +1,26 @@
+kind: html_local
+subject_id: library-html
+name: 本地 HTML：社区图书馆自助借还
+adapter: html_local
+path: subjects/library/borrow_original.html
+tested: true
+observable: [页面可见文本, 表单填写, 按钮点击]
+unsupported: [浏览器内核缺失时退到 Node DOM 通道（仍真实执行页面脚本）]
+notes: 实测接入：Playwright 优先；无内核时用 Node 全局 DOM 真实执行页面脚本与 onclick。
+selectors:
+  reader:
+    - {kind: fill, selector: "#readerId"}
+  reader_first: false
+  book: "#bookId"
+  verify: "#btnVerify"
+  borrow: "#btnBorrow"
+  return: "#btnReturn"
+  result: "#result"
+result_map:
+  ok: "借书成功"
+  fail: "借阅已满|借阅已达上限|已挂失"
+  lost: "挂失"
+op_map:
+  - {op: verify, match: [刷证]}
+  - {op: return, match: [还书]}
+  - {op: borrow, match: [借书]}

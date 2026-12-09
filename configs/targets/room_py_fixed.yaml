@@ -1,0 +1,18 @@
+kind: python_code
+subject_id: room-py-fixed
+name: 独立 Python 文件：会议室预约模块（修复版）
+adapter: python_code
+path: subjects/room/booking.py
+tested: true
+notes: 修复版由配置里的补丁注入，源文件与目标配置解耦。
+variant:
+  - replace: "    # 原版缺陷：没有 hours > 4 的上限检查\n"
+    with: "    if hours > 4:\n        return {\"ok\": False, \"reason\": f\"时长 {hours} 小时超过上限 4 小时\"}\n"
+functions:
+  book: book_room
+  cancel: cancel_room
+disabled_flag: true
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

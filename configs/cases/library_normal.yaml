@@ -1,0 +1,29 @@
+cases:
+  - id: lb_borrow_001
+    label: 正常借书 RD-001
+    script:
+      - op: verify
+        text: 刷证 RD-001
+        params: {reader: RD-001}
+      - op: borrow
+        text: 借书 BK-2001
+        params: {reader: RD-001, book: BK-2001}
+    rules: [rule_borrow_quota]
+    expect_borrow_ok: "1"
+    reader: RD-001
+    book: BK-2001
+  - id: lb_return_001
+    label: 正常归还 BK-2001 并读取回执
+    script:
+      - op: verify
+        text: 刷证 RD-001
+        params: {reader: RD-001}
+      - op: borrow
+        text: 借书 BK-2001
+        params: {reader: RD-001, book: BK-2001}
+      - op: return
+        text: 还书 BK-2001
+        params: {reader: RD-001, book: BK-2001}
+    rules: [rule_return_receipt]
+    reader: RD-001
+    book: BK-2001

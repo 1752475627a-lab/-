@@ -1,0 +1,20 @@
+kind: http_service
+subject_id: room-http
+name: HTTP 服务：会议室预约 API
+adapter: http_service
+server_module: subjects/room/room_service.py
+tested: true
+observable: [HTTP 状态码, 响应 JSON, 请求体]
+unsupported: [HTTPS/TLS, 并发压测, 外部依赖服务]
+notes: 实测接入：真实启动进程内 HTTP 服务，按配置发请求。
+disabled_flag: true
+requests:
+  book: {route: /book, body: {room_id: "", user_id: "", hours: 0, logged_in: true}}
+  cancel: {route: /cancel, body: {room_id: "", user_id: "", logged_in: true}}
+bindings:
+  book: {room_id: room, user_id: user, hours: hours}
+  cancel: {room_id: room, user_id: user}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

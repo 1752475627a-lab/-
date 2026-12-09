@@ -80,11 +80,17 @@ class RecordingAdapter:
                                            "observations": reply.observations}))
             record.invocations.extend(reply.invocations)
             for key, value in reply.observations.items():
-                if isinstance(value, dict):
-                    record.observations.setdefault(key, {}).update(value)
+                prev = record.observations.get(key)
+                if isinstance(value, dict) and isinstance(prev, dict):
+                    prev.update(value)
+                elif isinstance(value, dict):
+                    record.observations[key] = dict(value)
+                elif isinstance(value, list) and isinstance(prev, list):
+                    prev.extend(value)
                 elif isinstance(value, list):
-                    record.observations.setdefault(key, []).extend(value)
+                    record.observations[key] = list(value)
                 else:
+                    # 标量覆盖：后一次操作的观测就是最新的观测
                     record.observations[key] = value
         return record
 
