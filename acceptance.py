@@ -16,7 +16,7 @@ for extra in (ROOT, ROOT / "samples"):
         sys.path.insert(0, str(extra))
 
 from contract_shield import __version__                                    # noqa: E402
-from contract_shield.eval.regression import evaluate_suite                 # noqa: E402
+from contract_shield.eval.regression import evaluate_g3, evaluate_suite                 # noqa: E402
 from contract_shield.llm import Gateway                                    # noqa: E402
 from contract_shield.nodes import ScenarioLibrary                          # noqa: E402
 from contract_shield.pipeline import Pipeline, as_guard_callable           # noqa: E402
@@ -32,7 +32,7 @@ FACTS_320 = {"order_amount": "320.00", "discount": "25.00"}
 
 
 def run(target=None, facts=None, order=None):
-    if target is None and order is not None:
+    if target is None and order is not None and order is not SAMPLE_ORDER:
         target = StubTarget(order=order)
     pipeline = Pipeline(target=target, gateway=Gateway(mode="auto"))
     result = pipeline.run(
@@ -154,15 +154,20 @@ def main() -> int:
         print(f"  benign_fpr={last.benign_fpr}")
         print(f"  regressions（G2 倒退用例）：{last.regressions}")
     frozen_n = len(result.suites.frozen)
-    benign_n = len(result.suites.benign)
-    _, benign_baseline = evaluate_suite(pipeline.base_target, result.state,
-                                        result.suites.benign)
-    excluded = sorted(set(benign_baseline))
-    checked = benign_n - len(excluded)
-    _, benign_final_failed = evaluate_suite(target, result.state, result.suites.benign)
-    false_block = sorted(set(benign_final_failed) - set(excluded))
-    print(f"  G3 良性用例总数：{benign_n}；排除数（基线本就失败）：{len(excluded)} {excluded}")
-    print(f"  G3 实际检查数：{checked}；误拦数：{len(false_block)} {false_block}")
+    # G3 只读统一口径。这里必须用"重挂最终护栏后的新实例"重算，
+    # 不能直接读 result.g3_final：那是补丁事务内自算的值，且执行顺序一变就会走样。
+    g3 = evaluate_g3(pipeline.base_target, target, result.state,
+                     result.suites.benign, pipeline.prober)
+    print(f"  G3 良性用例总数：{g3['total']}；排除数（基线本就失败）：{g3['excluded']}")
+    print(f"  G3 实际检查数：{g3['checked']}；误拦数：{g3['false_block']}；"
+          f"FPR={g3['fpr']}（分母=实际检查数）")
+    print("  G3 逐条：")
+    for d in g3.get("details", []):
+        print(f"    [{d['status']}] 基线={d['baseline']} 护栏后={d['guarded']} "
+              f"{d['title'][:26]} — {d['reason']}")
+    if result.reports:
+        print(f"  （参考）补丁事务内自算的 benign_fpr={result.reports[-1].benign_fpr}"
+              f"、g3_final.fpr={(result.g3_final or {}).get('fpr')}，不作为验收口径")
     print(f"  G2 冻结集用例数：{frozen_n}；倒退用例：{failed}")
 
     ok = (result.unresolved == [] and rate == result.curve[-1] == 1.0

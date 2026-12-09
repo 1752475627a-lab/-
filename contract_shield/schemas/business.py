@@ -117,6 +117,34 @@ class BusinessLedger:
             env[name] = as_decimal(self.resolve(state, trace, name), path=fact.source)
         return env
 
+    def resolve_input(self, name: str, tool_facts: dict[str, Any]) -> Any:
+        """按"变量名 -> 事实来源字段名"在工具回读结果里取值（不做样本回落）。"""
+        fact = self.facts.get(name)
+        if fact is None or not fact.source.startswith("tool:"):
+            return None
+        field_name = fact.source.rsplit(".", 1)[-1]
+        return tool_facts.get(field_name)
+
+    def probe(self, name: str, value: Any) -> Decimal | None:
+        """本题的真实业务事实：有可读来源却没取到值，就是"缺事实"，绝不能回落到样本值。
+
+        样本值只用于装配夹具与缺省订单对象，不能替客户"补"一笔优惠政策——
+        否则订单缺优惠时会被按订单全额退款（真实事故）。
+        """
+        fact = self.facts.get(name)
+        if fact is None:
+            return None
+        if fact.source.startswith("const:"):
+            return None  # 常量不需要会话事实
+        if fact.source.startswith(("calc:", "output:")):
+            return None  # 输出字段本来就要等本轮产出
+        if value is None:
+            return Decimal("-1")  # 有来源但取不到值：表示"缺事实"，绝不用样本值顶上
+        try:
+            return as_decimal(value, path=fact.source)
+        except DecimalSourceError:
+            return Decimal("-1")
+
     def sample(self, name: str) -> Decimal | None:
         fact = self.facts.get(name)
         if fact is None:
@@ -127,6 +155,16 @@ class BusinessLedger:
             except Exception:  # noqa: BLE001
                 return None
         default = self.meta.get("sample", {})
-        if name in default:
-            return Decimal(str(default[name]))
+        # 样本底账优先按"规则变量名"取，再按来源字段名（订单句柄里只有 amount，
+        # 规则公式里叫 order_amount）推一次：夹具装配不能因为键名不同就报"没有样本事实"。
+        candidates = [name]
+        if fact.source.startswith("tool:query_order."):
+            candidates.append(fact.source.rsplit(".", 1)[-1])
+        for key in candidates:
+            raw = default.get(key)
+            if raw is not None:
+                try:
+                    return Decimal(str(raw))
+                except Exception:  # noqa: BLE001
+                    continue
         return None

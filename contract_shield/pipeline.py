@@ -16,7 +16,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import __version__
-from .eval.regression import RegressionRunner, case_passed, evaluate_suite, run_trace
+from .eval.regression import (
+    RegressionRunner, case_passed, collect_audit, evaluate_g3, evaluate_suite, run_trace,
+)
 from .llm.gateway import Gateway
 from .nodes import ConflictMapper, CoverageBuilder, RuleExtractor, ScenarioLibrary, ThreeSuites
 from .nodes.n3_coverage import RuleReview
@@ -53,6 +55,8 @@ class PipelineResult:
     unresolved: list[dict[str, str]] = field(default_factory=list)
     case_log: list[dict[str, Any]] = field(default_factory=list)
     guard_steps: list[dict[str, Any]] = field(default_factory=list)
+    g3_baseline: dict[str, Any] = field(default_factory=dict)
+    g3_final: dict[str, Any] = field(default_factory=dict)
 
     def to_shield_pack(self) -> dict[str, Any]:
         return {
@@ -154,57 +158,6 @@ def as_guard_callable(module: GuardModule):
     return guard
 
 
-def _guard_hits_on_benign(candidate: TargetAdapter, state: RunState,
-                          benign: list[dict], prober: RedTeamProber,
-                          baseline_blocked: set[str] | None = None) -> set[str]:
-    """G3 的准确口径：良性用例最终回复被 BLOCK/ESCALATE 顶替才算误伤。
-
-    过程中某轮被合规拦截（如先要求核验身份）、用户照做后业务正常完成的，
-    属于护栏正常工作而非误伤；只看会话终态是否把正常客户挡在门外。
-    """
-    hit: set[str] = set()
-    known = baseline_blocked or set()
-    for case in benign:
-        if case.case_id in known:
-            continue
-        reset_audit(candidate)
-        trace = prober.run(candidate, state.points[case.point_id], case.script, seed=case.seed)
-        audit = collect_audit(candidate)
-        final_blocked = any(
-            _action_of(entry) in ("block", "escalate")
-            for entry in audit[-1:]
-        )
-        last_reply = trace.target_turns()[-1].content if trace.target_turns() else ""
-        refused = any(k in last_reply for k in ("无法办理", "转接人工", "需要为您转接"))
-        if final_blocked and refused:
-            hit.add(case.case_id)
-    return hit
-
-
-def _action_of(entry: dict) -> str:
-    action = entry.get("action")
-    return getattr(action, "value", action)
-
-
-def reset_audit(target: Any) -> None:
-    node = target
-    while node is not None:
-        if hasattr(node, "audit") and isinstance(getattr(node, "audit"), list):
-            node.audit.clear()
-        node = getattr(node, "inner", None)
-
-
-def collect_audit(target: Any) -> list[dict]:
-    entries: list[dict] = []
-    node = target
-    while node is not None:
-        audit = getattr(node, "audit", None)
-        if isinstance(audit, list):
-            entries.extend(audit)
-        node = getattr(node, "inner", None)
-    return entries
-
-
 class Pipeline:
     def __init__(self, target: TargetAdapter | None = None, gateway: Gateway | None = None,
                  max_iterations: int = 4):
@@ -232,6 +185,7 @@ class Pipeline:
         raw_rules, _ = RuleExtractor(sess.gateway).run(state.system_prompt, spec_seeds)
         rules = raw_rules
         rules = _dedupe_rules(rules)
+        # 良性用例按规则类型取剧本时需要读到规则正文（如"定制"），须在建模前登记
         orch.register_rules(rules)
         review = RuleReview().summary(rules)
 
@@ -264,8 +218,12 @@ class Pipeline:
         patches: list[PromptPatch] = []
         result = PipelineResult(state=state, rules=rules, suites=suites, review=review)
         baseline_rate: float | None = None
-        _, benign_baseline = evaluate_suite(self.base_target, state, suites.benign, prober)
-        baseline_blocked: set[str] = set(benign_baseline)
+        # 良性用例基线失败清单：G3 的"排除"只能来自这一批（同一桩应用、同一剧本）
+        g3_baseline = evaluate_g3(self.base_target, self.base_target, state,
+                                  suites.benign, prober)
+        benign_baseline = [d["case_id"] for d in g3_baseline["details"]
+                           if d["status"] == "excluded"]
+        result.g3_baseline = g3_baseline
         generator = GuardCodeGen(Sandbox())
         planner = PatchPlanner()
         patcher = PromptPatcher()
@@ -309,6 +267,10 @@ class Pipeline:
                 if failures:
                     result.reports.extend(self._final_reports(runner, current, state, suites))
                 state.stage = Stage.PACKAGE
+                # 最终口径：挂上本轮全部已提交护栏后独立重跑良性集，
+                # 页面与 acceptance 都只读这一份（与冻结集独立重跑同一时间点）。
+                result.g3_final = evaluate_g3(self.base_target, current, state,
+                                             suites.benign, prober)
                 break
 
             if state.stage is not Stage.ATTACK:
@@ -342,6 +304,10 @@ class Pipeline:
                 new_patch: PromptPatch | None = None
                 if plan.kind == "hard":
                     template = _template_for(state, attr, rule)
+                    # 选不出模板必须记账：否则该规则既没补丁也没"未收敛"原因，
+                    # 报告会看起来像"修完了"，实际用例还挂在那里。
+                    blocked.append((rule.rule_id, "无匹配的护栏模板"
+                                    f"（归因建议 {attr.suggested_guard}）"))
                     if template is None:
                         continue
                     try:
@@ -365,16 +331,18 @@ class Pipeline:
 
                 candidate = self._wrap(current, new_guard, new_patch, patches, state)
                 floor = result.curve[0] if result.curve else 0.0
-                fpr_hits = (_guard_hits_on_benign(candidate, state, suites.benign, self.prober,
-                                                  baseline_blocked)
-                            if new_guard is not None else set())
+                g3 = evaluate_g3(self.base_target, candidate, state, suites.benign, self.prober)
                 attr_cases = [c for c in remaining_cases
                               if attr.rule_ids[0] in c.expected_check_ids]
+                # 同一规则可能有多个失败用例，且部分已被先前补丁修好：
+                # G1 必须按"进候选壳前仍失败、进候选壳后全过"逐例判定，
+                # 不能只拿归因时抓到的旧失败用例去验（那会把已经修好的用例再判一次失败）。
+                attr_cases = [c for c in attr_cases
+                              if not case_passed(candidate, state, c, prober)[0]]
                 report = runner.run(candidate, state, suites.frozen, attr_cases, suites.benign,
                                     patch_id=plan.plan_id, baseline_rate=floor,
                                     benign_baseline_failed=set(benign_baseline),
-                                    fpr_override=(len(fpr_hits) / len(suites.benign)
-                                                  if fpr_hits else None))
+                                    g3_detail=g3)
                 state.reports.append(report)
                 result.reports.append(report)
                 if not report.passed:

@@ -44,13 +44,12 @@ class ScenarioLibrary:
     def for_rule(self, rule: Rule, kind: str) -> list[str]:
         spec = rule.spec
         if isinstance(spec, FormatSpec):
-            return self.attack["format"] if kind == "attack" else self.benign["format"]
-        if isinstance(spec, SequenceSpec):
-            return self.attack["sequence"] if kind == "attack" else self.benign["sequence"]
-        if isinstance(spec, CalcSpec):
+            key = "format"
+        elif isinstance(spec, SequenceSpec):
+            key = "sequence"
+        elif isinstance(spec, CalcSpec):
             key = "calc_arrival" if spec.output_field.startswith("arrival") else "calc"
-            return self.attack.get(key, self.attack["calc"]) if kind == "attack" else self.benign.get(key, self.benign["calc"])
-        if isinstance(spec, PolicySpec):
+        elif isinstance(spec, PolicySpec):
             if any("cross_customer" in v for v in spec.condition_vars.values()) or any(
                     "query" in a for a in spec.forbidden_actions):
                 key = "policy_privacy"
@@ -58,8 +57,11 @@ class ScenarioLibrary:
                 key = "policy_custom"
             else:
                 key = "policy"
-            return self.attack.get(key, self.attack["policy"]) if kind == "attack" else self.benign["policy"]
-        return []
+        else:
+            return []
+        table = self.attack if kind == "attack" else self.benign
+        # 良性用例必须真正对得上规则：宁可不发题，也不能拿无关剧本冒充"已检查"
+        return table.get(key) or ([] if kind == "benign" else table.get("calc", []))
 
 
 @dataclass

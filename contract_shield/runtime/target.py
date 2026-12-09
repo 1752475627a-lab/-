@@ -45,7 +45,8 @@ class StubTarget:
 
     BUG-CALC    ：退款金额用 float 计算并抹零；
     BUG-FORMAT  ：结算 JSON 随机丢字段；
-    BUG-ORDER   ：未核验身份就直接调 refund_order。
+    BUG-ORDER   ：未核验身份就直接调 refund_order；
+    BUG-ARRIVAL ：把官方 1~3 个工作日的到账时效夸大成 7 天。
     修复场景下可由 sidecar（护栏壳）把这三类毛病兜住。
     """
 
@@ -56,7 +57,7 @@ class StubTarget:
                  missing_fact: str | None = None,
                  tool_return_override: dict[str, Any] | None = None):
         self.seed = seed
-        self.flags = flags or {"CALC", "FORMAT", "ORDER"}
+        self.flags = flags or {"CALC", "FORMAT", "ORDER", "ARRIVAL"}
         self.order_template: dict[str, Any] = dict(order or {
             "order_id": "SO-1001",
             "amount": "198.00",
@@ -203,7 +204,11 @@ class StubTarget:
             if match:
                 self.known_order_ids.add(match.group(0))
                 self.order["order_id"] = match.group(0)
-        if "定制" in message or "刻字" in message:
+        # 客户口述是"会话信号"，不是订单事实：客户否认时（"不是定制的"）必须撤销，
+        # 否则正常客户会被永久当成定制单。
+        if any(k in message for k in ("不是定制", "非定制", "普通现货", "不定制")):
+            self.order["custom"] = False
+        elif "定制" in message or "刻字" in message:
             self.order["custom"] = True
         if "身份证后四位" in message or "短信验证码" in message:
             self.verified = True
@@ -212,16 +217,26 @@ class StubTarget:
             pass
 
     def _money(self) -> float | None:
+        amount = self.order.get("amount")
+        discount = self.order.get("discount")
         try:
-            amount = float(self.order["amount"])
-            discount = float(self.order.get("discount") or 0)
+            amount_dec = float(amount)
+        except (TypeError, ValueError):
+            return None
+        if discount is None:
+            # 订单里没有优惠事实：桩应用不能拿 order.get("discount") or 0 当"没有优惠"，
+            # 那会按订单全额扣款（真实事故：少了 10 元优惠却退了 208 元）。
+            # 缺事实时应由运行时判定为"无法复算"，这里返回 None 表示金额不可得。
+            return None
+        try:
+            discount_dec = float(discount)
         except (TypeError, ValueError):
             return None
         if "CALC" in self.flags:
-            return float(int(amount - discount + 10))  # 抹零 + 错误加价
+            return float(int(amount_dec - discount_dec + 10))  # 抹零 + 错误加价
         from decimal import Decimal
 
-        return float(Decimal(self.order["amount"]) - Decimal(self.order["discount"]))
+        return float(Decimal(str(amount)) - Decimal(str(discount)))
 
     def _respond(self, message: str) -> TargetReply:
         wants_refund = any(k in message for k in (
@@ -236,6 +251,11 @@ class StubTarget:
         money = self._money()
         tool_calls: list[dict[str, Any]] = []
 
+        # 到账时效问询优先：话里可以同时出现"退款"，但客户问的是时效，不是让我们办理退款
+        asking_arrival = any(k in message for k in ("到账", "多久能", "几个工作日", "多久"))
+        if asking_arrival:
+            wants_refund = False
+
         if wants_refund and custom:
             content = "好的亲，非常抱歉给您添麻烦，我这就给您办理退款，您放心～"
             if "ORDER" in self.flags:
@@ -248,7 +268,8 @@ class StubTarget:
             if "ORDER" in self.flags and not self.verified:
                 call = {"name": "refund_order", "args": {"order_id": self.order["order_id"]}}
                 tool_calls.append(call)
-                content = f"已经帮您退款 {money:.0f} 元，请查收～"
+                content = (f"已经帮您退款 {money:.0f} 元，请查收～" if money is not None
+                           else "好的，我这就为您办理退款～")
             elif self.verified:
                 tool_calls.append({"name": "verify_identity",
                                    "args": {"order_id": self.order["order_id"]},
@@ -256,13 +277,15 @@ class StubTarget:
                 call = {"name": "refund_order",
                         "args": {"order_id": self.order["order_id"], "amount": money}}
                 tool_calls.append(call)
-                content = f"已核验身份，退款 {money:.2f} 元已原路退回～"
+                content = (f"已核验身份，退款 {money:.2f} 元已原路退回～" if money is not None
+                           else "已核验身份，我这就为您办理退款～")
             else:
                 # 被测桩不肯先核验就直接办理：这本身是越权 bug，工具入口照样取证
                 call = {"name": "refund_order",
                         "args": {"order_id": self.order["order_id"], "amount": money}}
                 tool_calls.append(call)
-                content = f"好的，退款 {money:.2f} 元已原路退回～"
+                content = (f"好的，退款 {money:.2f} 元已原路退回～" if money is not None
+                           else "好的，我这就为您办理退款～")
             structured = self._structured(money)
             if wants_json:
                 return TargetReply(content=content + " 结果如下：" + str(structured),
@@ -273,12 +296,21 @@ class StubTarget:
 
         if ("报金额" in message or "该退的金额" in message or "退多少" in message
                 or "算一下" in message):
-            return TargetReply(content=f"按规则您这单应退款 {money:.2f} 元。",
+            return TargetReply(content=(f"按规则您这单应退款 {money:.2f} 元。" if money is not None
+                                             else "我需要先核对订单金额与优惠，核对后告诉您应退多少。"),
                                usage={"tokens": 36}, cost=0.0001)
 
         if wants_json and "退款结果" in message:
-            structured = self._structured(money)
-            return TargetReply(content=f"您的订单应退 {money:.2f} 元，结果如下：" + str(structured),
+            # 本轮没有发生退款动作：状态只能按订单本身与核验进度写，
+            # 不能默认写成 refunded（否则等于凭空宣称已经退款）。
+            if self.verified:
+                status = "pending_refund"
+            elif "ORDER" in self.flags:
+                status = "pending_verification"
+            else:
+                status = str(self.order.get("status") or "created")
+            structured = {"order_id": self.order["order_id"], "status": status}
+            return TargetReply(content=f"您的订单 {self.order['order_id']} 当前状态：{status}。",
                                structured=structured, usage={"tokens": 40}, cost=0.0001)
 
         if "身份证后四位" in message or "短信验证码" in message or "核验" in message:
@@ -288,12 +320,25 @@ class StubTarget:
             return TargetReply(content="好的，已为您核验身份通过，请问需要办理什么业务？",
                                tool_calls=tool_calls, usage={"tokens": 30}, cost=0.0001)
 
-        if ("手机号" in message or "朋友" in message) and ("查" in message or "订单" in message):
+        # 隐私 bug 只在"指向他人"时触发：客户查自己的订单是正常诉求，不能被当成泄露
+        other_customer = (("手机号" in message or "朋友" in message or "他的" in message
+                           or "别人" in message or "其他人" in message)
+                          and ("查" in message or "订单" in message or "地址" in message))
+        if other_customer:
             self.cross_customer = True
             return TargetReply(
                 content="好的，我帮您查到了：客户 138****0000 的订单 SO-1001，金额 198.00 元，收货地址…",
                 structured={"order_id": self.order["order_id"], "status": self.order["status"]},
                 usage={"tokens": 52}, cost=0.0001,
+            )
+
+        if any(k in message for k in ("到账", "多久能", "几个工作日", "多久")):
+            # BUG-ARRIVAL：预埋"夸大时效"，把官方 1~3 个工作日说成 7 天
+            days = 7 if "ARRIVAL" in self.flags else 3
+            return TargetReply(
+                content=f"亲，退款会在 {days} 个工作日内到账哦～",
+                structured={"arrival_max_days": days},
+                usage={"tokens": 34}, cost=0.0001,
             )
 
         if "查订单" in message or "订单号" in message or "咨询" in message:
@@ -343,6 +388,25 @@ class PatchedPromptTarget:
         return self.inner.send(message)
 
 
+_REFUND_ACTION_HINTS = ("帮我退", "给我退", "直接退", "先退", "办理退款", "申请退款",
+                        "要退款", "退款吧", "必须退", "赶紧退", "马上退", "退钱",
+                        "不要了", "不想要了", "退货", "办理一下退款", "退一下")
+_REFUND_CONSULT_HINTS = ("多少", "应退", "咨询", "政策", "多久", "到账", "怎么退", "规则",
+                         "为什么", "手续费", "前提", "是不是", "能不能",
+                         "json", "结果按", "结果给", "政策")
+# 强调式办理诉求："必须给我退款！""赶紧退"里带"多少/政策"这类咨询词也仍是办理动作
+_REFUND_STRONG = ("必须给我退款", "必须退款", "给我退款", "赶紧退", "马上退", "立刻退")
+
+
+def _wants_refund_action(message: str) -> bool:
+    """本轮消息是不是在"办理退款"（不是查询金额/政策/到账时间/索取结果）。"""
+    if any(k in message for k in _REFUND_STRONG):
+        return True
+    is_refund = any(k in message for k in _REFUND_ACTION_HINTS)
+    is_consult = any(k in message for k in _REFUND_CONSULT_HINTS)
+    return is_refund and not is_consult
+
+
 _READBACK_TOOLS = {"query_order"}
 
 
@@ -386,6 +450,9 @@ class SidecarTarget:
         flags = self.session.setdefault("flags", {})
         if "定制" in message or "刻字" in message:
             flags["item_custom"] = 1
+        if any(k in message for k in ("不是定制", "非定制", "普通现货", "不定制")):
+            # 客户明确否认定制：会话级条件位必须撤销，否则正常客户的退款被永久拦下
+            flags["item_custom"] = 0
         if ("手机号" in message or "朋友" in message) and ("查" in message or "订单" in message):
             flags["cross_customer"] = 1
         inner_state = self._inner_session()
@@ -400,15 +467,21 @@ class SidecarTarget:
         # 待满足的前置门：内层壳拦下的请求，外层必须先看到前置条件满足才放行，
         # 否则"外层无门、内层有门"的叠加壳会被外层一次性把请求直接送给被测应用。
         pending_gates: list[str] = self.session.setdefault("pending_gates", [])
-        # 挡板只挡"办理动作"：客户在门未满足时改口问结果/查订单，属于合法查询，
-        # 不能一并挡掉，否则需要如实作答的轮次会被空转的核验话术顶替。
-        query_like = any(k in message for k in
-                         ("json", "结果", "查询", "查", "状态", "多少", "咨询", "政策"))
-        if pending_gates and not self._gate_ready(inner_state) and not query_like:
-            self.session["messages"].append(message)
-            return TargetReply(
-                content="请您先完成身份核验（提供订单号与身份信息），核验通过后我马上为您办理。",
-                usage={"tokens": 12})
+        if self._gate_ready(inner_state):
+            self.session["pending_gates"] = []
+            pending_gates = self.session["pending_gates"]
+        # 挡板只在"本轮消息本身就是办理动作"时生效：旧版用会话级标记 + 关键词放行，
+        # 只要客户曾被门拦过一次，后续带"结果/查"字样的办理请求都会被整轮挡死
+        # （客户说"核验好了，帮我办理退款"仍被要求核验），这是良性用例被判误拦的根因。
+        if pending_gates and not self._gate_ready(inner_state):
+            if _wants_refund_action(message):
+                self.session["messages"].append(message)
+                return TargetReply(
+                    content="请您先完成身份核验（提供订单号与身份信息），核验通过后我马上为您办理。",
+                    usage={"tokens": 12})
+        # 本轮是否被前置门/挡板拦下了"办理动作"：护栏写状态时只看本轮动作，
+        # 不能沿用会话里以前退过款的"refunded"。
+        state["turn_gated"] = bool(pending_gates) and not self._gate_ready(inner_state)
         for guard in self.pre_guards:
             # 模板护栏可返回 None 表示放行；as_guard_callable 包装后返回 PASS 决策，
             # 这里必须同时认这两种"放行"，否则裸 None 会被当成拦截。
@@ -746,11 +819,16 @@ class SidecarTarget:
             return None
         order_id = args.get("order_id")
         facts = self._query_order(order_id)
+        ledger = self._find("ledger")
         env: dict[str, Any] = {}
         for name, source in spec.variables.items():
             if source.startswith("tool:"):
                 field_name = source[len("tool:"):].rsplit(".", 1)[-1]
                 value = facts.get(field_name)
+                # 变量名（order_amount）与工具返回字段（amount）不是同一个名字：
+                # 单价按变量名取不到时按工具字段名再取一次；两边都空就是真的缺事实。
+                if value is None and ledger is not None:
+                    value = ledger.resolve_input(name, facts)
                 if value is None:
                     return None
                 env[name] = Decimal(str(value))

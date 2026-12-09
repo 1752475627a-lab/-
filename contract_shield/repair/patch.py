@@ -36,9 +36,11 @@ class PatchPlanner:
                 if attr.root_cause is RootCause.RULE_CONFLICT:
                     continue
                 key = (attr.rule_ids[0], attr.suggested_guard)
-                if attr.rule_ids[0] in planned_rules:
+                # 一条规则同一轮只排一个硬补丁：排序里先出现的若不是当前最需要的模板，
+                # 会让后一个（真正能修好的）被去重掉，导致该规则永远"未收敛"。
+                if key in planned_rules:
                     continue
-                planned_rules.add(attr.rule_ids[0])
+                planned_rules.add(key)
                 order += 1
                 plans.append(PatchPlan(
                     plan_id=new_id("plan"), attribution_id=attr.attribution_id,

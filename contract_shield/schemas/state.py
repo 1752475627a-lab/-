@@ -247,6 +247,8 @@ class RegressionReport(_Base):
     benign_fpr: float = 0.0
     gate_detail: dict[str, bool] = Field(default_factory=dict)
     regressions: list[str] = Field(default_factory=list)
+    # 统一 G3 口径的逐例明细（pipeline / acceptance / 演示台都读这一份）
+    g3_detail: dict[str, Any] = Field(default_factory=dict)
     passed: bool = False
 
 

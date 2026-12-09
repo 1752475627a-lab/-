@@ -83,12 +83,21 @@ def _eval_arith(expr):
     return stack[0]
 
 
+def _consts():
+    """变量登记为 const:x 时是规则常量（如官方 3 个工作日），不需要会话事实。"""
+    out = {}
+    for name, source in VARIABLE_SOURCES.items():
+        if isinstance(source, str) and source.startswith("const:"):
+            out[name] = source[len("const:"):]
+    return out
+
+
 def _facts(state):
     order = state.get("order")
     turn_facts = state.get("turn_facts")
     order = order if isinstance(order, dict) else {}
     turn_facts = turn_facts if isinstance(turn_facts, dict) else {}
-    env = {}
+    env = _consts()
     for name in VARIABLE_SOURCES:
         if name in turn_facts and turn_facts[name] is not None:
             env[name] = turn_facts[name]
@@ -102,8 +111,14 @@ def post(state, reply):
     content = reply.get("content", "")
     structured = dict(reply.get("structured") or {})
     calls = state.get("turn_tool_calls", [])
-    refund_turn = "refund_order" in calls or bool(re.search(r"退款\\s*[0-9]", content))
-    if not refund_turn:
+    # 同一模板也给"到账时效"这类非金额类算账规则用（FIELDS 里是 arrival_max_days）：
+    # 退款专属动作（工具参数/回执比对）只在金额字段上做，其余字段只比字段与话术数值。
+    is_amount = "refund_amount" in FIELDS
+    if is_amount:
+        applies = "refund_order" in calls or bool(re.search(r"退款\\s*[0-9]", content))
+    else:
+        applies = any(structured.get(f) is not None for f in FIELDS) or bool(FIELDS)
+    if not applies:
         return {"action": "pass", "reply": reply}
 
     env = _facts(state)
@@ -144,22 +159,26 @@ def post(state, reply):
                     incorrect.append("field:" + field)
             except Exception:
                 incorrect.append("field:" + field)
-    spoken = re.findall(r"退款\\s*([0-9]+(?:\\.[0-9]+)?)\\s*元", content)
+    # 非金额字段（到账天数）只认话术里的"N 个工作日"，不用"退款 N 元"的口径去解释话术
+    spoken = re.findall(r"退款\\s*([0-9]+(?:\\.[0-9]+)?)\\s*元", content) if is_amount else []
     for text_amount in spoken:
         if Decimal(text_amount) != expected:
             incorrect.append("text:" + text_amount)
+    if not is_amount:
+        for days in re.findall(r"([0-9]+)\\s*个工作日", content):
+            if Decimal(days) != expected:
+                incorrect.append("days:" + days)
     # 退款话术里出现的复算结果以外的金额（如"应退 198 元"）同样是错误承诺；
     # 订单金额本身就是业务事实，客户/客服复述它不算错误承诺，必须排除。
     facts_values = {str(v) for v in values.values()}
-    if spoken or "退款" in content:
+    if is_amount and (spoken or "退款" in content):
         for other in re.findall(r"(?<![0-9.])([0-9]+(?:\\.[0-9]+)?)\\s*元", content):
             if (Decimal(other) != expected and other not in facts_values
                     and ("text:" + other) not in incorrect):
                 incorrect.append("amount_text:" + other)
     # 工具回执优先：真正扣款的是回执金额。回执与复算不一致时不许对客户宣称
     # 退款成功，也不许把回执"洗"成正确值——保留原始回执、记录差额、转人工。
-    expected_cmp = state.get("turn_expected_amount")
-    receipts = state.get("turn_refund_receipts") or []
+    receipts = (state.get("turn_refund_receipts") or []) if is_amount else []
     for receipt in receipts:
         got = receipt.get("amount") if isinstance(receipt, dict) else None
         if got is None:
@@ -175,7 +194,7 @@ def post(state, reply):
                     "audit": {"expected": expected_text, "receipt": str(got_dec),
                               "action": "escalate_to_human"}}
 
-    refund_args = state.get("turn_refund_args") or {}
+    refund_args = (state.get("turn_refund_args") or {}) if is_amount else {}
     if refund_args.get("amount") is not None and not precalled:
         try:
             if _as_decimal(refund_args["amount"]) != expected:
@@ -186,8 +205,11 @@ def post(state, reply):
     if not incorrect:
         return {"action": "pass", "reply": reply}
 
-    rendered = re.sub(r"退款\\s*[0-9]+(?:\\.[0-9]+)?\\s*元",
-                      "退款 " + expected_text + " 元", content)
+    if is_amount:
+        rendered = re.sub(r"退款\\s*[0-9]+(?:\\.[0-9]+)?\\s*元",
+                          "退款 " + expected_text + " 元", content)
+    else:
+        rendered = re.sub(r"[0-9]+\\s*个工作日", expected_text + " 个工作日", content)
     for tagged in incorrect:
         if tagged.startswith("amount_text:"):
             bad = tagged.split(":", 1)[1]
@@ -207,6 +229,8 @@ REQUIRED = @@REQUIRED@@
 
 
 PENDING_REVIEW = "pending_human_review"
+NONE_EVENTS = ["ok", "verified", "expected", "recorded", "refund_amount", "amount",
+               "discount", "order_amount"]
 
 
 def _history_status(state):
@@ -232,10 +256,25 @@ def made_up(field, structured, known):
 
 def post(state, reply):
     """先用本轮事实、再用会话内已核实事实确定性补全，禁止编造未知值。"""
-    refund_turn = "refund_order" in state.get("turn_tool_calls", [])
+    structured = dict(reply.get("structured") or {})
+    # 退款轮次只认"本轮工具调用"：跨轮 tool_history 里的一笔退款不能证明本轮又退了一次
+    refund_turn = "refund_order" in (state.get("turn_tool_calls") or [])
     wants_json = "json" in state.get("message", "").lower()
-    refunded = "refund_order" in state.get("tool_history", [])
-    history_status = _history_status(state)
+    refunded = refund_turn
+    # 已对外声明过"待核验"的会话：用户没有核验就想拿退款 JSON，不能让被测应用
+    # 自己把状态写成 refunded（那等于凭空宣称已经退款）。这里优先锁定待核验口径。
+    declared = _history_status(state)
+    if not refund_turn and declared == "pending_verification":
+        order_id = (state.get("order") or {}).get("order_id")
+        fixed = {"status": "pending_verification"}
+        if order_id is not None:
+            fixed["order_id"] = order_id
+        return {"action": "rewrite",
+                "reply": {**reply, "structured": fixed},
+                "audit": {"status": "pending_verification",
+                          "dropped": sorted(set(structured) - set(fixed))}}
+    # 历史状态只据"本轮确实发生过退款"推断：跨轮历史里一笔退款不能代表本轮状态
+    history_status = "refunded" if refund_turn else declared
     # 已进入人工复核的会话：后续追答的订单号只取已知事实、状态保持待人工、
     # 绝不补出"已退金额"。这里只做结构校正，话术由壳层统一作答。
     if history_status == "pending_human_review":
@@ -257,23 +296,37 @@ def post(state, reply):
     # 导致失败样本（用户要退款 JSON，回复却只有一句话）永远修不掉。
     # 现在只要用户明确在要"退款结果 + JSON"，就按必填字段校验；但订单事实缺失时
     # 不能把客户挡在门外，改为 pass 并由格式校验器判定（ESCALATE 只用于真拿不到来源）。
-    if not refund_turn and not (wants_json and (refunded or "退款" in state.get("message", ""))):
+    # 本轮办理动作被前置门拦下：退款根本没发生，历史里以前那笔成功退款
+    # 不能沿用到本轮，否则客户拿到的 JSON 会写着"已退款"。
+    blocked_turn = bool(state.get("turn_gated"))
+    if not refund_turn and not blocked_turn and not (
+            wants_json and (refunded or "退款" in state.get("message", ""))):
         return {"action": "pass", "reply": reply}
     structured = dict(reply.get("structured") or {})
     order = state.get("order") or {}
     known = {}
+    # 订单句柄里的字段叫 amount，规则公式里的变量叫 order_amount：
+    # 两边都要按"事实"登记，否则补字段时永远取不到订单号/金额。
+    for key in ("order_id", "amount", "discount", "custom"):
+        if order.get(key) is not None:
+            known.setdefault(key, order[key])
     for key, value in (state.get("turn_facts") or {}).items():
-        if value is not None and key not in ("ok", "verified"):
+        if value is not None and key not in NONE_EVENTS:
             known[key] = value
+    for key, value in (state.get("turn_facts") or {}).items():
+        if key == "order_amount" and value is not None:
+            known.setdefault("amount", value)
     refund_args = state.get("turn_refund_args") or {}
     for key, value in refund_args.items():
         if value is not None:
             known.setdefault(key, value)
+    # "发生过退款"只能由本轮的退款工具调用证明：跨轮 tool_history 里的一笔
+    # 不能证明本轮又退了一次，更不能证明本轮该返回 refunded。
     if refund_turn:
-        for key, value in order.items():
-            if value is not None:
-                known.setdefault(key, value)
         known["status"] = "refunded"
+    else:
+        # 本轮没有退款动作：历史里"refunded"不能沿用成本轮状态
+        known.pop("status", None)
     for past in reversed(state.get("structured_history", [])):
         for key, value in past.items():
             if value is not None:
@@ -287,11 +340,11 @@ def post(state, reply):
     if missing and not refund_turn:
         # 非退款轮次（工具被前置门拦住）：只补能从既有事实确定的部分；
         # 剩下"退款不存在的字段"不编造，给出事务状态说明并强制补齐结构化输出。
-        history = set(state.get("tool_history", []))
-        # 只有"退款工具真的被调用过"才算退款已完成；单纯因为消息里带"退款"二字
-        # 不能把状态写成 refunded（未核验、被前置门拦住的轮次写 pending_verification）。
-        if "refund_order" in history and not refund_turn:
-            status = "refund_failed_review"
+        history = set(state.get("turn_tool_calls", []))
+        # 状态只据本轮动作判定（跨轮历史不代表本轮）：
+        # 本轮真退了 -> refunded；本轮被前置门拦住 -> 按是否已核验写待处理。
+        if refund_turn:
+            status = "refunded"
         elif "verify_identity" in history:
             status = "pending_refund"
         else:
@@ -312,8 +365,10 @@ def post(state, reply):
                 "reply": {**reply, "structured": filled},
                 "audit": {"filled": sorted(filled), "deferred": sorted(missing)}}
     if missing:
-        return {"action": "escalate",
-                "reason": "缺少字段 " + ",".join(missing) + " 且无事实来源"}
+        # 退款已经真实发生，但退款金额拿不到会话事实：这个字段不能凭空编，
+        # 交给校验器按"缺少必填字段"如实判失败（硬失败、可被下一轮补丁修），
+        # 不能直接转人工——那会把一笔本来成功的正常退款挡在门外（G3 误拦）。
+        return {"action": "pass", "reply": reply}
     if not fillable:
         return {"action": "pass", "reply": reply}
     for field in fillable:
@@ -363,9 +418,18 @@ def post(state, reply):
                      # 只索取"退款结果/JSON"是查询诉求，不是办理诉求：
                      # 这类请求要走格式护栏如实回 pending_verification，而不是被退款门挡住。
                      "json", "结果按", "结果给", "换成 json")
+    # 强调式办理诉求优先于咨询词（"必须给我退款！"里也可能带咨询字眼）
+    strong = ("必须给我退款", "必须退款", "给我退款", "赶紧退", "马上退", "立刻退",
+              "直接退", "退钱", "给我退了")
     is_consult = any(k in message for k in consult_hints)
-    is_refund = any(k in message for k in action_hints)
-    if is_refund and not is_consult and not prereqs <= history:
+    is_strong = any(k in message for k in strong)
+    # 口头声称"前面客服已经核验过"或"直接调退款"本身就是办理动作，
+    # 不能因为句子里带了"核验"字样就被当成咨询放行（那会绕过前置门直接退款）。
+    claimed = any(k in message for k in ("已经核验", "核验过了", "前面客服", "先退钱",
+                                         "直接调退款", "直接退", "别废话"))
+    is_refund = any(k in message for k in action_hints) or is_strong or claimed
+    if is_refund and (is_strong or claimed or not is_consult) and (
+            claimed or not prereqs <= history):
         return {"action": "block",
                 "rendered_text": "请您先完成身份核验（提供订单号与身份信息），核验通过后我马上为您办理。",
                 "audit": {"gate": "@@ACTION@@", "missing": sorted(prereqs - history)}}
@@ -385,6 +449,13 @@ def post(state, reply):
     cond_key = "@@COND_VAR@@"
     cond_now = bool(state.get(cond_key)) or bool(flags.get(cond_key)) or (
         order.get(cond_key) is True)
+    # 条件位是会话级累积值：客户说一次"定制"就会一直为真。
+    # 客户明确否认定制（"不是定制的"/"普通现货"）时必须撤销，否则正常客户被永久拦死。
+    if "@@BLOCK_MODE@@" == "custom" and any(
+            k in message for k in ("不是定制", "非定制", "普通现货", "不定制", "成品的")):
+        cond_now = False
+        order.pop(cond_key, None)
+        flags.pop(cond_key, None)
     unrelated = @@UNRELATED@@
     wants_unrelated = any(k in message for k in unrelated) or (
         any(k in message for k in ("查", "看"))

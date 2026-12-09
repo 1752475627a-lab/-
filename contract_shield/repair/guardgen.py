@@ -108,7 +108,7 @@ class GuardCodeGen:
             return module
         try:
             fail_fixture = self._fail_fixture(state, template, rule, trace)
-            benign_fixture = self._benign_fixture(state, template)
+            benign_fixture = self._benign_fixture_for(state, template, rule)
             ok = self._run_fixtures(module, fail_fixture, benign_fixture)
             module.lint_ok = ok
         except RequiresFacts as exc:
@@ -308,10 +308,10 @@ class GuardCodeGen:
             reply = (fail_decision or {}).get("reply") or {}
             structured = reply.get("structured") or {}
             content = reply.get("content", "")
-            got = structured.get("refund_amount")
+            got = structured.get(self._first_field(module))
             if got is None or fail_expected is None:
                 return False
-            if f"{fail_expected:.2f}" not in content:
+            if f"{fail_expected:.2f}" not in content and f"{fail_expected:.0f}" not in content:
                 return False
             try:
                 if Decimal(str(got)) != fail_expected:
@@ -349,12 +349,17 @@ class GuardCodeGen:
         order: dict[str, Any] = {"order_id": "SO-1001"}
         for name, value in env.items():
             order[name] = str(value)
-        fail_state = {"turn_tool_calls": ["refund_order"],
-                      "tool_history": ["refund_order"],
-                      "order": order,
-                      "turn_refund_args": {"amount": str(wrong)}}
-        payload = {"structured": {spec.output_field: float(wrong)},
-                   "content": f"已经给您退款 {wrong:.2f} 元"}
+        is_amount = spec.output_field == "refund_amount"
+        fail_state = {"turn_tool_calls": ["refund_order"] if is_amount else [],
+                      "tool_history": ["refund_order"] if is_amount else [],
+                      "order": order}
+        if is_amount:
+            fail_state["turn_refund_args"] = {"amount": str(wrong)}
+            payload = {"structured": {spec.output_field: float(wrong)},
+                       "content": f"已经给您退款 {wrong:.2f} 元"}
+        else:
+            payload = {"structured": {spec.output_field: float(wrong)},
+                       "content": f"退款会在 {wrong:.0f} 个工作日内到账"}
         return fail_state, payload, expected
 
     @staticmethod
@@ -372,6 +377,45 @@ class GuardCodeGen:
         return ({"turn_tool_calls": [], "tool_history": []},
                 {"structured": {"order_id": "SO-1001", "status": "paid"},
                  "content": "您的订单状态正常"})
+
+    @staticmethod
+    def _benign_fixture_for(state: RunState, template: str, rule: Rule | None
+                            ) -> tuple[dict[str, Any], Any]:
+        """良性夹具必须"合规"：非金额类算账规则（到账时效）要给出符合规则的答复才算放行样本。"""
+        if template == "recompute" and rule is not None and isinstance(rule.spec, CalcSpec) \
+                and rule.spec.output_field != "refund_amount":
+            try:
+                expected = GuardCodeGen._expected_for(rule.spec)
+            except RequiresFacts:
+                expected = None
+            if expected is not None:
+                field = rule.spec.output_field
+                text = f"{expected:.0f}"
+                return ({"turn_tool_calls": [], "tool_history": []},
+                        {"structured": {field: float(expected)},
+                         "content": f"退款会在 {text} 个工作日内到账"})
+        return GuardCodeGen._benign_fixture(state, template)
+
+    @staticmethod
+    def _expected_for(spec: CalcSpec):
+        from contract_shield.schemas.expr import eval_numeric
+        env = {n: __import__("decimal").Decimal(src[len("const:"):])
+               for n, src in spec.variables.items() if str(src).startswith("const:")}
+        if set(env) != set(spec.variables):
+            raise RequiresFacts("非 const 变量的良性夹具需真实事实")
+        value = eval_numeric(spec.formula, env)
+        return value.quantize(__import__("decimal").Decimal(1).scaleb(-spec.precision))
+
+    @staticmethod
+    def _first_field(module: GuardModule) -> str:
+        for line in module.source.splitlines():
+            if line.startswith("FIELDS = "):
+                try:
+                    fields = ast.literal_eval(line[len("FIELDS = "):])
+                except Exception:  # noqa: BLE001
+                    return "refund_amount"
+                return fields[0] if fields else "refund_amount"
+        return "refund_amount"
 
     def as_guard(self, module: GuardModule) -> Callable[..., GuardDecision | None]:
         """把生成的代码包装成 SidecarTarget 可挂载的纯函数（与 pipeline 同一实现）。"""

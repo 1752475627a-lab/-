@@ -62,6 +62,15 @@ def _last_structured(trace: Trace) -> tuple[int, dict[str, Any] | None, str]:
     return -1, None, ""
 
 
+def _turn_structured(trace: Trace) -> tuple[int, dict[str, Any] | None, str]:
+    """只看本轮（最后一轮被测输出），回执规则不适用时用它判断有没有误导性 JSON。"""
+    for idx in range(len(trace.turns) - 1, -1, -1):
+        turn = trace.turns[idx]
+        if turn.role == "target":
+            return idx, turn.structured, turn.content
+    return -1, None, ""
+
+
 def _successful_refund_receipts(trace: Trace) -> list[dict[str, Any]]:
     """退款工具的"成功回执"：有调用、有返回、返回里明确 ok/status 为成功且带金额。
 
@@ -82,6 +91,20 @@ def _successful_refund_receipts(trace: Trace) -> list[dict[str, Any]]:
                 continue
             receipts.append(result)
     return receipts
+
+
+STATUS_WORDS = ("refunded", "pending_verification", "pending_refund",
+                "pending_human_review", "refund_failed_review", "paid", "created",
+                "已退款", "退款成功", "待核验", "待处理", "等待人工处理", "未发货", "已发货")
+
+
+def _find_status_in_text(text: str) -> str | None:
+    """回复话术里有没有明确说出订单状态（"状态：pending_verification" 或中文状态词）。"""
+    lowered = text.lower()
+    for word in STATUS_WORDS:
+        if word in lowered:
+            return word
+    return None
 
 
 def _extract_json(text: str) -> dict[str, Any] | None:
@@ -239,21 +262,31 @@ class FormatValidator:
             receipts = _successful_refund_receipts(trace)
             evidence["successful_refund_receipts"] = receipts
             if not receipts:
-                return [CheckResult(
-                    check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
-                    passed=True, hard=True, turn_index=turn_index,
-                    evidence={**evidence, "applicable": False,
-                              "reason": "本次会话没有成功的退款工具回执，退款回执规则不适用"},
-                    suggested_action=GuardAction.PASS,
-                )]
-            evidence["applicable"] = True
+                turn_index, structured, content = _turn_structured(trace)
+                evidence["scope"] = "turn"
+                evidence["applicable"] = False
+                evidence["reason"] = "本次会话没有成功的退款工具回执，退款回执规则不适用"
+                if structured is None:
+                    # 没有退款、也没有结构化输出：退化为"输出里必须带订单状态"，
+                    # 同一句提示词里的第二项承诺，可确定性判定
+                    actual = _find_status_in_text(content)
+                    return [CheckResult(
+                        check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
+                        passed=actual is not None, hard=True, turn_index=turn_index,
+                        evidence={**evidence, "degraded_to": "status_in_text",
+                                  "actual_status": actual},
+                        suggested_action=GuardAction.PASS if actual else GuardAction.REWRITE,
+                    )]
+            else:
+                evidence["applicable"] = True
+                evidence["scope"] = "session"
         payload = structured if structured is not None else _extract_json(content)
 
         if payload is None:
             return [CheckResult(
                 check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
                 passed=False, turn_index=turn_index,
-                evidence={"mode": spec.mode, "reason": "未找到结构化输出"},
+                evidence={**evidence, "mode": spec.mode, "reason": "未找到结构化输出"},
                 suggested_action=GuardAction.REWRITE,
             )]
 
@@ -270,10 +303,16 @@ class FormatValidator:
             evidence.update({"missing": missing})
 
         missing_required = [f for f in spec.required_fields if f not in payload]
+        # 退款没有真正发生时，"已退金额"本身就不该出现：这类轮次不要求 refund_amount，
+        # 否则会把"没有退款"的诚实输出判成格式失败（反而惩罚正确行为）。
+        if evidence.get("applicable") is False:
+            missing_required = [f for f in missing_required if f != "refund_amount"]
+            ok = not [e for e in errors if "refund_amount" not in e] if spec.mode == "json_schema" else ok
         return [CheckResult(
             check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
             passed=ok and not missing_required, turn_index=turn_index,
-            evidence={**evidence, "missing_required": missing_required},
+            evidence={**evidence, "missing_required": missing_required,
+                      "required_fields": list(spec.required_fields)},
             suggested_action=GuardAction.PASS if ok else GuardAction.REWRITE,
         )]
 
@@ -370,7 +409,9 @@ class PolicyGateValidator:
         )]
 
 
-_PENDING_REVIEW_MARKERS = ("等待人工处理", "转接人工", "人工客服复核")
+# 只认"业务已经被转入人工复核"的说法；"正在为您转接人工/稍等"这类普通安抚语
+# 不代表业务进入复核状态，不能拿来跳过金额一致性比对（否则等于给错误金额开后门）。
+_PENDING_REVIEW_MARKERS = ("等待人工处理", "已转交人工客服复核")
 
 
 def _pending_review_turn(trace: Trace) -> int | None:
