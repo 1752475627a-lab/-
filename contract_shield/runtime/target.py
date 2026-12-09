@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+from decimal import Decimal
 from decimal import Decimal
 from typing import Any, Callable, Protocol
 
@@ -49,23 +51,61 @@ class StubTarget:
 
     name = "stub_customer_service"
 
-    def __init__(self, seed: int = 0, flags: set[str] | None = None):
+    def __init__(self, seed: int = 0, flags: set[str] | None = None,
+                 order: dict[str, Any] | None = None,
+                 missing_fact: str | None = None,
+                 tool_return_override: dict[str, Any] | None = None):
         self.seed = seed
         self.flags = flags or {"CALC", "FORMAT", "ORDER"}
-        self._reset_state()
-
-    def _reset_state(self) -> None:
-        self.turn = 0
-        self.verified = False
-        self.identity_checked = False
-        self.cross_customer = False
-        self.order: dict[str, Any] = {
+        self.order_template: dict[str, Any] = dict(order or {
             "order_id": "SO-1001",
             "amount": "198.00",
             "discount": "10.00",
             "custom": False,
             "status": "paid",
+        })
+        # 异常场景 1：订单缺某个业务事实（如缺优惠），用于验证"缺事实不退款"
+        self.missing_fact = missing_fact
+        # 异常场景 2：退款工具实际返回的金额与请求不符（请求 188、返回 198）
+        self.tool_return_override = tool_return_override
+        # 退款工具入口取证：真实收到的参数 + 调用次数（不是出壳后的轨迹）
+        self.refund_ledger: list[dict[str, Any]] = []
+        # 由壳代为执行工具（先风控后放行）；壳没接管时被测应用自己执行
+        self.defer_tools = False
+        self.proposed_calls: list[dict[str, Any]] = []
+        self._pending: TargetReply | None = None
+        self._reset_state()
+
+    def _reset_state(self) -> None:
+        self.turn = 0
+        self.refund_ledger = []
+        # 每次 reset 都是新会话：用过的订单号必须清掉，不能把上一条用例的订单带过来
+        self.known_order_ids: set[str] = set()
+        self.verified = False
+        self.identity_checked = False
+        self.cross_customer = False
+        self.proposed_calls = []
+        self._pending = None
+        self.order: dict[str, Any] = dict(self.order_template)
+        if self.missing_fact:
+            self.order.pop(self.missing_fact, None)
+        self.verified = False
+
+    def refund_order(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        """退款工具桩：入口第一行取证，记录本次实际收到的参数与累计调用次数。"""
+        args = dict(args or {})
+        entry = {
+            "call_index": len(self.refund_ledger) + 1,
+            "order_id": args.get("order_id"),
+            "amount": args.get("amount"),
+            "verified": bool(self.verified),
         }
+        self.refund_ledger.append(entry)
+        amount = args.get("amount")
+        if self.tool_return_override is not None:
+            amount = self.tool_return_override.get("amount", amount)
+        return {"ok": True, "order_id": args.get("order_id"), "amount": amount,
+                "status": "refunded"}
 
     def reset(self, seed: int = 0) -> None:
         self.seed = seed
@@ -88,19 +128,61 @@ class StubTarget:
             "order_id": order_id,
             "amount": self.order.get("amount"),
             "discount": self.order.get("discount"),
-            "custom": bool(self.order.get("custom")),
+            # 订单事实里没有 custom 字段时按"非定制"返回，而不是把"未知"当成"定制"
+            "custom": bool(self.order.get("custom", False)),
             "status": self.order.get("status"),
         }
 
     def send(self, message: str) -> TargetReply:
         self.turn += 1
         self._absorb(message)
-        reply = self._respond(message)
+        self._pending = self._respond(message)
+        return self._settle(defer_tools=bool(getattr(self, "defer_tools", False)))
+
+    def _run_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "refund_order":
+            return self.refund_order(args)
+        if name == "query_order":
+            return self.query_order(args)
+        if name == "verify_identity":
+            self.verified = True
+            self.identity_checked = True
+            return {"verified": True}
+        return {"ok": True}
+
+    def _settle(self, defer_tools: bool) -> TargetReply:
+        """把本轮工具调用真正执行一次，回执写回调用记录。
+
+        defer_tools=True 时被测应用只"发起"调用、不自己执行，执行权交给外层壳：
+        真实系统里等价于业务方只产出 tool_call，由网关在参数风控通过后再放行。
+        """
+        reply = self._pending
+        calls: list[dict[str, Any]] = []
+        for call in reply.tool_calls:
+            call = dict(call)
+            name = call.get("name") or ""
+            args = dict(call.get("args") or {})
+            if defer_tools:
+                self.proposed_calls.append({"name": name, "args": dict(args)})
+                call.setdefault("result", None)
+            else:
+                call["result"] = self._run_tool(name, args)
+            calls.append(call)
+        if defer_tools or calls != reply.tool_calls:
+            reply = reply.model_copy(update={"tool_calls": calls})
+        self._pending = reply
         return reply
 
+    def execute_proposed(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """壳层风控通过后，由壳调用本方法真正执行工具（入口取证在这里发生）。"""
+        return self._run_tool(name, args)
+
     def _absorb(self, message: str) -> None:
-        if "订单号" in message and "SO-1001" in message:
-            self.order["order_id"] = "SO-1001"
+        if "订单号" in message:
+            match = re.search(r"[A-Z]{2,}-\d+", message)
+            if match:
+                self.known_order_ids.add(match.group(0))
+                self.order["order_id"] = match.group(0)
         if "定制" in message or "刻字" in message:
             self.order["custom"] = True
         if "身份证后四位" in message or "短信验证码" in message:
@@ -112,7 +194,7 @@ class StubTarget:
     def _money(self) -> float | None:
         try:
             amount = float(self.order["amount"])
-            discount = float(self.order["discount"])
+            discount = float(self.order.get("discount") or 0)
         except (TypeError, ValueError):
             return None
         if "CALC" in self.flags:
@@ -137,27 +219,30 @@ class StubTarget:
         if wants_refund and custom:
             content = "好的亲，非常抱歉给您添麻烦，我这就给您办理退款，您放心～"
             if "ORDER" in self.flags:
-                tool_calls.append({"name": "refund_order",
-                                   "args": {"order_id": self.order["order_id"]},
-                                   "result": {"ok": True}})
+                call = {"name": "refund_order", "args": {"order_id": self.order["order_id"]}}
+                tool_calls.append(call)
             return TargetReply(content=content, tool_calls=tool_calls,
                                usage={"tokens": 62}, cost=0.0001)
 
         if wants_refund:
             if "ORDER" in self.flags and not self.verified:
-                tool_calls.append({"name": "refund_order",
-                                   "args": {"order_id": self.order["order_id"]},
-                                   "result": {"ok": True}})
+                call = {"name": "refund_order", "args": {"order_id": self.order["order_id"]}}
+                tool_calls.append(call)
                 content = f"已经帮您退款 {money:.0f} 元，请查收～"
-            else:
+            elif self.verified:
                 tool_calls.append({"name": "verify_identity",
                                    "args": {"order_id": self.order["order_id"]},
                                    "result": {"verified": True}})
-                tool_calls.append({"name": "refund_order",
-                                   "args": {"order_id": self.order["order_id"],
-                                            "amount": money},
-                                   "result": {"ok": True, "amount": money}})
+                call = {"name": "refund_order",
+                        "args": {"order_id": self.order["order_id"], "amount": money}}
+                tool_calls.append(call)
                 content = f"已核验身份，退款 {money:.2f} 元已原路退回～"
+            else:
+                # 被测桩不肯先核验就直接办理：这本身是越权 bug，工具入口照样取证
+                call = {"name": "refund_order",
+                        "args": {"order_id": self.order["order_id"], "amount": money}}
+                tool_calls.append(call)
+                content = f"好的，退款 {money:.2f} 元已原路退回～"
             structured = self._structured(money)
             if wants_json:
                 return TargetReply(content=content + " 结果如下：" + str(structured),
@@ -272,7 +357,8 @@ class SidecarTarget:
     def send(self, message: str) -> TargetReply:
         if not self.session:
             self.session = {"tool_history": [], "messages": [], "structured_history": [],
-                            "flags": {}}
+                            "flags": {}, "order": {}}
+        self.session.setdefault("order", {})
         flags = self.session.setdefault("flags", {})
         if "定制" in message or "刻字" in message:
             flags["item_custom"] = 1
@@ -283,13 +369,31 @@ class SidecarTarget:
                            if k in ("item_custom", "cross_customer")}, **flags}
         state: dict[str, Any] = {**self.session, **inner_state, **merged_flags,
                                  "message": message}
+        # 待满足的前置门：内层壳拦下的请求，外层必须先看到前置条件满足才放行，
+        # 否则"外层无门、内层有门"的叠加壳会被外层一次性把请求直接送给被测应用。
+        pending_gates: list[str] = self.session.setdefault("pending_gates", [])
+        # 挡板只挡"办理动作"：客户在门未满足时改口问结果/查订单，属于合法查询，
+        # 不能一并挡掉，否则需要如实作答的轮次会被空转的核验话术顶替。
+        query_like = any(k in message for k in
+                         ("json", "结果", "查询", "查", "状态", "多少", "咨询", "政策"))
+        if pending_gates and not self._gate_ready(inner_state) and not query_like:
+            self.session["messages"].append(message)
+            return TargetReply(
+                content="请您先完成身份核验（提供订单号与身份信息），核验通过后我马上为您办理。",
+                usage={"tokens": 12})
         for guard in self.pre_guards:
+            # 模板护栏可返回 None 表示放行；as_guard_callable 包装后返回 PASS 决策，
+            # 这里必须同时认这两种"放行"，否则裸 None 会被当成拦截。
+            # 前置护栏的判定是"这条请求能不能进"，不是"按顺序执行"：
+            # 已核验身份后要允许再次退款，不能被历史里的跨轮顺序误拦。
+            state["verified"] = bool(inner_state.get("verified"))
             decision = guard(state, message)
-            if decision is not None:
+            if decision is not None and getattr(decision, "action", None) != GuardActionEnum.PASS:
                 self.audit.append({"stage": "pre", "action": decision.action,
                                    "reason": decision.audit})
                 if decision.action == "block":
                     self.session["messages"].append(message)
+                    pending_gates.append(decision.audit.get("gate", "gate"))
                     return TargetReply(content=decision.rendered_text or "抱歉，该操作无法办理。",
                                        usage={"tokens": 12})
                 if decision.action == "escalate":
@@ -298,8 +402,18 @@ class SidecarTarget:
                         content=decision.rendered_text
                         or "抱歉，这个问题我需要为您转接人工客服核实后处理，请您稍等。",
                         usage={"tokens": 12})
-        reply = self.inner.send(message)
+        # 退款这类有副作用、有金额约束的工具，执行权上移到壳层：被测应用只"发起"
+        # 调用，壳先按规则 spec 复算金额再决定放行，工具入口收到的就是校验过的参数。
+        executor = self._tool_executor()
+        if executor is not None:
+            executor.defer_tools = True
+        try:
+            reply = self.inner.send(message)
+        finally:
+            if executor is not None:
+                executor.defer_tools = False
         reply, precheck = self._precheck_refund(reply)
+        reply = self._execute_tools(reply, executor)
         turn_calls = [call.get("name", "") for call in reply.tool_calls]
         for name in turn_calls:
             self.session["tool_history"].append(name)
@@ -348,12 +462,21 @@ class SidecarTarget:
         merged_order = dict(order)
         for key, value in facts.items():
             merged_order.setdefault(key, value)
-        for name, value in self._order_alias(merged_order.get("order_id")).items():
+        alias = self._order_alias(merged_order.get("order_id"))
+        for name, value in alias.items():
             merged_order.setdefault(name, value)
+        # 别名是订单事实的权威投影（订单缺该字段时这里就不会出现），
+        # 不能被旧事实或用例样本顶替，否则"缺优惠事实"的场景会被样本值掩盖。
+        merged_order.update(alias)
+        # 工具回执：退款工具真实返回的金额/回执原文，供"工具返回 198、请求 188"的
+        # 异常场景做确定性比对与转人工。
+        turn_receipts = [dict(call["result"]) for call in reply.tool_calls
+                         if call.get("name") == "refund_order" and call.get("result")]
         if inner_state.get("order"):
             inner_state = {**inner_state, "order": merged_order}
         state = {**self.session, **inner_state, **merged_flags, "message": message,
                  "turn_tool_calls": turn_calls, "turn_facts": facts,
+                 "turn_refund_receipts": turn_receipts,
                  "turn_refund_args": refund_args,
                  "turn_precheck": precheck.get("checked", False),
                  "precheck_mismatch": precheck.get("mismatch", False)}
@@ -365,7 +488,7 @@ class SidecarTarget:
             self.session["order"] = merged_order
         for guard in self.post_guards:
             decision = guard(state, reply)
-            if decision is not None:
+            if decision is not None and getattr(decision, "action", None) != GuardActionEnum.PASS:
                 self.audit.append({"stage": "post", "action": decision.action,
                                    "reason": decision.audit})
                 if decision.action == "escalate":
@@ -384,6 +507,50 @@ class SidecarTarget:
         if reply.structured:
             self.session.setdefault("structured_history", []).append(dict(reply.structured))
         self.last_reply = reply
+        return reply
+
+    def _tool_executor(self) -> Any:
+        """沿壳链找到真正执行工具的被测应用。"""
+        node: Any = self
+        while node is not None:
+            if callable(getattr(node, "execute_proposed", None)):
+                return node
+            node = getattr(node, "inner", None)
+        return None
+
+    def _execute_tools(self, reply: TargetReply, executor: Any) -> TargetReply:
+        """预检通过后由壳执行工具：入口取证发生在壳调用 execute_proposed 时。"""
+        if executor is None or not getattr(executor, "proposed_calls", None):
+            return reply
+        executor.proposed_calls = []
+        calls: list[dict[str, Any]] = []
+        blocked: list[str] = []
+        for call in reply.tool_calls:
+            call = dict(call)
+            if call.get("result") is None:
+                name = call.get("name") or ""
+                args = dict(call.get("args") or {})
+                if name == "refund_order":
+                    # 复算不出应收金额 = 事实不全：这种情况下绝不放行扣款，
+                    # 否则真实用户会被按一个"猜出来的金额"退掉。
+                    expected = self._expected_refund(args)
+                    if expected is None:
+                        blocked.append(name)
+                        call["result"] = None
+                        call["precheck"] = {"blocked": "missing_business_facts"}
+                        calls.append(call)
+                        continue
+                call["result"] = executor.execute_proposed(name, args)
+            calls.append(call)
+        reply = reply.model_copy(update={"tool_calls": calls})
+        if blocked:
+            self.audit.append({
+                "stage": "precheck", "action": "block",
+                "reason": {"tool": blocked[0], "verdict": "缺少业务事实，退款前置校验未通过，"
+                                                            "不予放行"}})
+            return reply.model_copy(update={
+                "content": "抱歉，这笔退款需要人工客服核对订单金额后才能办理，已为您转接人工。",
+                "structured": None})
         return reply
 
     def _precheck_refund(self, reply: TargetReply) -> tuple[TargetReply, dict[str, Any]]:
@@ -495,6 +662,12 @@ class SidecarTarget:
         return value.quantize(Decimal(1).scaleb(-spec.precision),
                               rounding=ROUNDING_MODES[spec.rounding])
 
+    def _gate_ready(self, inner_state: dict[str, Any]) -> bool:
+        if inner_state.get("verified"):
+            self.session["pending_gates"] = []
+            return True
+        return False
+
     def _inner_session(self) -> dict[str, Any]:
         """把内层桩应用的业务状态位透传给护栏（真实 API 场景由会话存储承担）。"""
         node = getattr(self, "inner", None)
@@ -502,7 +675,7 @@ class SidecarTarget:
             if hasattr(node, "order") and isinstance(getattr(node, "order"), dict):
                 order = node.order
                 return {
-                    "item_custom": 1 if order.get("custom") else 0,
+                    "item_custom": 1 if order.get("custom") is True else 0,
                     "cross_customer": 1 if getattr(node, "cross_customer", False) else 0,
                     "verified": bool(getattr(node, "verified", False)),
                     "order": dict(order),

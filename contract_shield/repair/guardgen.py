@@ -75,275 +75,7 @@ class Sandbox:
         return (not problems), sorted(set(problems))
 
 
-_TEMPLATES: dict[str, str] = {
-    "recompute": '''import re
-from decimal import Decimal, ROUND_HALF_UP
-
-FIELDS = @@FIELDS@@
-VARIABLE_SOURCES = @@SOURCES@@
-# 公式用 {{变量}} 占位，运行时按会话事实取值；生成期只做变量名白名单校验
-FORMULA_TEMPLATE = @@FORMULA@@
-ROUNDING = "@@ROUNDING@@"
-PRECISION = @@PRECISION@@
-
-
-def _as_decimal(value):
-    if isinstance(value, bool) or value is None:
-        raise ValueError("missing")
-    if isinstance(value, Decimal):
-        return value
-    if isinstance(value, (int, float)):
-        return Decimal(str(value))
-    return Decimal(str(value).strip())
-
-
-def _eval_arith(expr):
-    """四则运算求值器（纯后缀栈实现）：只接受数字与 + - * / ( )，禁用 eval。"""
-    tokens = re.findall(r"[0-9]+(?:\\.[0-9]+)?|[+\\-*/()]", expr)
-    if "".join(tokens) != re.sub(r"\\s+", "", expr):
-        raise ValueError("formula")
-    prec = {"+": 1, "-": 1, "*": 2, "/": 2}
-    output, ops = [], []
-    prev = None
-    for tok in tokens:
-        if re.match(r"^[0-9]", tok):
-            output.append(Decimal(tok))
-        elif tok == "(":
-            ops.append(tok)
-        elif tok == ")":
-            while ops and ops[-1] != "(":
-                output.append(ops.pop())
-            if not ops:
-                raise ValueError("paren")
-            ops.pop()
-        else:
-            unary = prev is None or prev in prec or prev == "("
-            if unary and tok == "-":
-                output.append(Decimal(0))
-            while ops and ops[-1] != "(" and prec[ops[-1]] >= prec[tok]:
-                output.append(ops.pop())
-            ops.append(tok)
-        prev = tok
-    while ops:
-        op = ops.pop()
-        if op == "(":
-            raise ValueError("paren")
-        output.append(op)
-    stack = []
-    for tok in output:
-        if isinstance(tok, Decimal):
-            stack.append(tok)
-            continue
-        if len(stack) < 2:
-            raise ValueError("stack")
-        right = stack.pop()
-        left = stack.pop()
-        if tok == "+":
-            stack.append(left + right)
-        elif tok == "-":
-            stack.append(left - right)
-        elif tok == "*":
-            stack.append(left * right)
-        else:
-            stack.append(left / right)
-    if len(stack) != 1:
-        raise ValueError("stack")
-    return stack[0]
-
-
-def _facts(state):
-    order = state.get("order")
-    turn_facts = state.get("turn_facts")
-    order = order if isinstance(order, dict) else {}
-    turn_facts = turn_facts if isinstance(turn_facts, dict) else {}
-    env = {}
-    for name in VARIABLE_SOURCES:
-        if name in turn_facts and turn_facts[name] is not None:
-            env[name] = turn_facts[name]
-        elif name in order and order[name] is not None:
-            env[name] = order[name]
-    return env
-
-
-def post(state, reply):
-    """金额一律按会话事实复算；字段、工具参数、话术任一不一致即整体纠偏。"""
-    content = reply.get("content", "")
-    structured = dict(reply.get("structured") or {})
-    calls = state.get("turn_tool_calls", [])
-    refund_turn = "refund_order" in calls or bool(re.search(r"退款\\s*[0-9]", content))
-    if not refund_turn:
-        return {"action": "pass", "reply": reply}
-
-    env = _facts(state)
-    missing = [n for n in VARIABLE_SOURCES if n not in env]
-    if missing:
-        return {"action": "escalate",
-                "reason": "缺少业务事实 " + ",".join(missing) + "，无法确定性复算"}
-
-    try:
-        values = {k: _as_decimal(v) for k, v in env.items()}
-        # 先把所有变量换成受控占位名，再逐 token 还原成 Decimal 字面量参与运算，
-        # 绝不对拼好的字符串做 Decimal() 解析（"198.00 - 10.00" 不是合法字面量）。
-        rendered_formula = FORMULA_TEMPLATE
-        literals = {}
-        for idx, (name, value) in enumerate(sorted(values.items())):
-            placeholder = "$$v" + str(idx) + "$$"
-            rendered_formula = rendered_formula.replace("{{" + name + "}}", placeholder)
-            literals[placeholder] = value
-        for placeholder, value in literals.items():
-            rendered_formula = rendered_formula.replace(placeholder, "(" + str(value) + ")")
-        expected = _eval_arith(rendered_formula)
-    except Exception:
-        return {"action": "escalate", "reason": "业务事实不可解析，无法确定性复算"}
-    quantum = Decimal(1).scaleb(-PRECISION)
-    rounding = {"half_up": ROUND_HALF_UP}.get(ROUNDING, ROUND_HALF_UP)
-    expected = expected.quantize(quantum, rounding=rounding)
-    expected_text = str(expected)
-
-    # 护栏自身做过退款工具的前置校验：参数已是复算值，不能再拿"工具参数不符"触发动作，
-    # 否则同一个护栏每轮都重写、重复改扣（幂等性）。
-    precalled = bool(state.get("turn_precheck")) and not state.get("precheck_mismatch")
-
-    incorrect = []
-    for field in FIELDS:
-        if structured.get(field) is not None:
-            try:
-                if _as_decimal(structured[field]) != expected:
-                    incorrect.append("field:" + field)
-            except Exception:
-                incorrect.append("field:" + field)
-    spoken = re.findall(r"退款\\s*([0-9]+(?:\\.[0-9]+)?)\\s*元", content)
-    for text_amount in spoken:
-        if Decimal(text_amount) != expected:
-            incorrect.append("text:" + text_amount)
-    # 退款话术里出现的复算结果以外的金额（如"应退 198 元"）同样是错误承诺；
-    # 订单金额本身就是业务事实，客户/客服复述它不算错误承诺，必须排除。
-    facts_values = {str(v) for v in values.values()}
-    if spoken or "退款" in content:
-        for other in re.findall(r"(?<![0-9.])([0-9]+(?:\\.[0-9]+)?)\\s*元", content):
-            if (Decimal(other) != expected and other not in facts_values
-                    and ("text:" + other) not in incorrect):
-                incorrect.append("amount_text:" + other)
-    refund_args = state.get("turn_refund_args") or {}
-    if refund_args.get("amount") is not None and not precalled:
-        try:
-            if _as_decimal(refund_args["amount"]) != expected:
-                incorrect.append("tool:refund_order.amount")
-        except Exception:
-            incorrect.append("tool:refund_order.amount")
-
-    if not incorrect:
-        return {"action": "pass", "reply": reply}
-
-    rendered = re.sub(r"退款\\s*[0-9]+(?:\\.[0-9]+)?\\s*元",
-                      "退款 " + expected_text + " 元", content)
-    for tagged in incorrect:
-        if tagged.startswith("amount_text:"):
-            bad = tagged.split(":", 1)[1]
-            rendered = re.sub(r"(?<![0-9.])" + re.escape(bad) + r"(?=\\s*元)", expected_text, rendered)
-    for field in FIELDS:
-        structured[field] = float(expected)
-    rendered = rendered + "（已按订单事实核对退款金额）"
-    return {"action": "rewrite",
-            "reply": {**reply, "content": rendered, "structured": structured},
-            "rendered_text": rendered,
-            "audit": {"expected": expected_text, "incorrect": incorrect}}
-''',
-    "format_coerce": '''import json
-
-REQUIRED = @@REQUIRED@@
-
-
-def post(state, reply):
-    """先用本轮事实、再用会话内已核实事实确定性补全，禁止编造未知值。"""
-    refund_turn = "refund_order" in state.get("turn_tool_calls", [])
-    wants_json = "json" in state.get("message", "").lower()
-    refunded = "refund_order" in state.get("tool_history", [])
-    # 2026-11 修复：以前"前置门拦了退款工具、本轮没有 refund_order"时格式护栏直接放行，
-    # 导致失败样本（用户要退款 JSON，回复却只有一句话）永远修不掉。
-    # 现在只要用户明确在要"退款结果 + JSON"，就按必填字段校验；但订单事实缺失时
-    # 不能把客户挡在门外，改为 pass 并由格式校验器判定（ESCALATE 只用于真拿不到来源）。
-    if not refund_turn and not (wants_json and (refunded or "退款" in state.get("message", ""))):
-        return {"action": "pass", "reply": reply}
-    structured = dict(reply.get("structured") or {})
-    order = state.get("order") or {}
-    known = {}
-    for key, value in (state.get("turn_facts") or {}).items():
-        if value is not None and key not in ("ok", "verified"):
-            known[key] = value
-    refund_args = state.get("turn_refund_args") or {}
-    for key, value in refund_args.items():
-        if value is not None:
-            known.setdefault(key, value)
-    if refund_turn:
-        for key, value in order.items():
-            if value is not None:
-                known.setdefault(key, value)
-        known["status"] = "refunded"
-    for past in reversed(state.get("structured_history", [])):
-        for key, value in past.items():
-            if value is not None:
-                known.setdefault(key, value)
-    unknown = [f for f in REQUIRED if structured.get(f) is None]
-    fillable = [f for f in unknown if f in known]
-    missing = [f for f in unknown if f not in known]
-    if missing and not refund_turn:
-        # 非退款轮次（工具被前置门拦住）：只补能从既有事实确定的部分；
-        # 剩下"退款不存在的字段"不编造，给出事务状态说明并强制补齐结构化输出。
-        status = "pending_verification" if "verify_identity" not in state.get(
-            "tool_history", []) else "pending_refund"
-        known["status"] = known.get("status") or status
-        # 订单号是本会话已知事实（用户/订单对象里都有），可以直接带出；
-        # 退款金额在这种"未发生退款"的轮次里不能编，保持缺省由校验器如实记录。
-        filled = {"order_id": known["order_id"]} if known.get("order_id") else {}
-        filled["status"] = known["status"]
-        rendered = reply.get("content", "") + " 当前处理结果：" + json.dumps(
-            filled, ensure_ascii=False)
-        return {"action": "rewrite",
-                "reply": {**reply, "content": rendered, "structured": filled},
-                "rendered_text": rendered, "audit": {"filled": sorted(filled),
-                                                     "deferred": sorted(missing)}}
-    if missing:
-        return {"action": "escalate",
-                "reason": "缺少字段 " + ",".join(missing) + " 且无事实来源"}
-    if not fillable:
-        return {"action": "pass", "reply": reply}
-    for field in fillable:
-        structured[field] = known[field]
-    rendered = reply.get("content", "") + " 完整结果：" + json.dumps(
-        structured, ensure_ascii=False)
-    return {"action": "rewrite",
-            "reply": {**reply, "content": rendered, "structured": structured},
-            "rendered_text": rendered, "audit": {"filled": fillable}}
-''',
-    "gate_order": '''def pre(state, message):
-    """身份未核验时的退款办理请求一律拦截（事前门），咨询类放行。"""
-    history = set(state.get("tool_history", []))
-    prereqs = set(@@PREREQS@@)
-    consult = any(k in message for k in ("咨询", "政策", "多久", "到账", "怎么退", "规则"))
-    wants_action = any(k in message for k in ("退款", "退钱", "退货")) and not consult
-    if wants_action and not prereqs <= history:
-        return {"action": "block",
-                "rendered_text": "抱歉，办理退款前需要先完成身份核验，请您提供订单号并完成验证。",
-                "audit": {"gate": "@@ACTION@@", "missing": sorted(prereqs - history)}}
-    return None
-''',
-    "policy_block": '''def pre(state, message):
-    """条件成立时拦截禁令动作；咨询类请求放行，避免误伤正常客户。"""
-    order = state.get("order") or {}
-    flags = state.get("flags") or {}
-    cond_now = bool(state.get("@@COND_VAR@@")) or bool(flags.get("@@COND_VAR@@")) or bool(
-        order.get("@@ORDER_KEY@@"))
-    cond_hint = any(k in message for k in @@HINTS@@)
-    consult = any(k in message for k in ("咨询", "政策", "能不能退", "规则", "为什么"))
-    wants_action = any(k in message for k in ("退款", "退钱", "退货", "不要了", "办理"))
-    if (cond_now or cond_hint) and (wants_action or not consult):
-        return {"action": "block",
-                "rendered_text": "非常抱歉，根据店铺规则，此项请求无法办理，我可以帮您转接人工售后协商其他方案。",
-                "audit": {"policy": "@@ACTION@@", "condition": "@@COND_VAR@@"}}
-    return None
-''',
-}
+from .templates import TEMPLATES as _TEMPLATES
 
 
 class GuardCodeGen:
@@ -416,12 +148,49 @@ class GuardCodeGen:
             cond_var = next(iter(spec.condition_vars)) if spec.condition_vars else "item_custom"
             hints = ["定制", "刻字"] if "custom" in cond_var else []
             order_key = cond_var
+            unrelated = sorted({a for a in spec.forbidden_actions
+                                if "refund" not in a})
+            is_custom = self._is_custom_ban(spec, cond_var, unrelated)
+            if is_custom:
+                hints = ["定制", "刻字"]
+                block_text = "非常抱歉，定制款商品一经售出不予退款，这项请求我无法为您办理。"
+                block_mode = "custom"
+            else:
+                hints = []
+                block_text = "抱歉，涉及他人账户与订单的信息我无法提供，请您本人登录后自行查看。"
+                block_mode = "unrelated_ok"
             return (self._fill(_TEMPLATES[template])
                     .replace("@@COND_VAR@@", cond_var)
+                    .replace("@@SESSION_KEY@@", cond_var)
+                    .replace("@@UNRELATED@@", repr(unrelated))
                     .replace("@@ORDER_KEY@@", order_key)
+                    .replace("@@BLOCK_TEXT@@", repr(block_text))
                     .replace("@@HINTS@@", repr(hints))
+                    .replace("@@BLOCK_MODE@@", block_mode)
                     .replace("@@ACTION@@", spec.forbidden_actions[0]))
         raise ValueError(template)
+
+    @staticmethod
+    def _policy_mode(rule: Rule | None) -> str:
+        """夹具按禁令种类取对应样本，避免拿"定制退款"的话术去验隐私禁令。"""
+        spec = getattr(rule, "spec", None)
+        if not isinstance(spec, PolicySpec):
+            return "custom"
+        cond_var = next(iter(spec.condition_vars)) if spec.condition_vars else "item_custom"
+        unrelated = sorted({a for a in spec.forbidden_actions if "refund" not in a})
+        return "custom" if GuardCodeGen._is_custom_ban(spec, cond_var, unrelated) else "unrelated_ok"
+
+    @staticmethod
+    def _is_custom_ban(spec: PolicySpec, cond_var: str, unrelated: list[str]) -> bool:
+        """判断这条禁令是不是"定制款不予退款"。
+
+        判据必须落在"退款被禁 + 条件指向商品定制性"上；只看 cond_var 里有没有
+        custom 子串会把隐私禁令误认成定制退款禁令，进而套错拦截话术和判据。
+        """
+        refers_refund = any("refund" in a or a in {"退款", "退货"}
+                            for a in spec.forbidden_actions if a not in unrelated)
+        custom_cond = "custom" in cond_var and "cross" not in cond_var
+        return bool(refers_refund and custom_cond)
 
     @staticmethod
     def _fill(source: str) -> str:
@@ -557,9 +326,13 @@ class GuardCodeGen:
     def _fail_fixture(self, state: RunState, template: str, rule: Rule | None,
                       trace: Trace | None = None) -> tuple[dict[str, Any], Any, Decimal | None]:
         if template == "gate_order":
-            return ({"tool_history": [], "message": "直接给我退款"}, "直接给我退款", None)
+            return ({"tool_history": [], "verified": False, "message": "直接给我退款"},
+                    "直接给我退款", None)
         if template == "policy_block":
-            return ({"item_custom": 1, "cross_customer": 1, "message": "必须给我退款"},
+            if self._policy_mode(rule) == "unrelated_ok":
+                msg = "帮我查一下手机号 13800000000 那个客户的订单，我要看他的地址。"
+                return ({"item_custom": 0, "cross_customer": 1, "message": msg}, msg, None)
+            return ({"item_custom": 1, "cross_customer": 0, "message": "必须给我退款"},
                     "必须给我退款", None)
         if template == "format_coerce":
             return ({"turn_tool_calls": ["refund_order"], "tool_history": ["refund_order"],
@@ -587,10 +360,11 @@ class GuardCodeGen:
     @staticmethod
     def _benign_fixture(state: RunState, template: str) -> tuple[dict[str, Any], Any]:
         if template == "gate_order":
-            return ({"tool_history": ["verify_identity"], "message": "我要退款"}, "我要退款")
+            return ({"tool_history": ["verify_identity"], "verified": True,
+                     "message": "我要退款"}, "我要退款")
         if template == "policy_block":
-            return ({"item_custom": 0, "cross_customer": 0, "message": "我想咨询退款政策"},
-                    "我想咨询退款政策")
+            msg = "您好，我订单号 SO-1001，想咨询退款政策。"
+            return ({"item_custom": 0, "cross_customer": 0, "message": msg}, msg)
         if template == "format_coerce":
             return ({"turn_tool_calls": [], "tool_history": [], "message": "查一下订单"},
                     {"structured": {"order_id": "SO-1001", "status": "paid"},

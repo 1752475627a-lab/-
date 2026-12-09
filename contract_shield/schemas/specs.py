@@ -58,6 +58,9 @@ class FormatSpec(_SpecBase):
     mode: Literal["json_schema", "regex", "template"]
     schema_: Union[dict[str, Any], str] = Field(..., alias="schema")
     required_fields: list[str] = Field(default_factory=list)
+    # 触发条件：True 表示该格式规则只对"退款完成后"的回执生效——
+    # 必须有成功的退款工具回执，否则规则不适用（不判失败、也不要求输出）。
+    applies_after_successful: str | None = None
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 

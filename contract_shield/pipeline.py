@@ -15,6 +15,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import __version__
 from .eval.regression import RegressionRunner, case_passed, evaluate_suite, run_trace
 from .llm.gateway import Gateway
 from .nodes import ConflictMapper, CoverageBuilder, RuleExtractor, ScenarioLibrary, ThreeSuites
@@ -55,7 +56,7 @@ class PipelineResult:
 
     def to_shield_pack(self) -> dict[str, Any]:
         return {
-            "version": "0.4.0",
+            "version": __version__,
             "spec_snapshot": {r.rule_id: r.model_dump(mode="json")
                               for r in self.rules if r.spec is not None},
             "pre_guards": [g.source for g in self.guards if "def pre(" in g.source],
@@ -142,7 +143,9 @@ def as_guard_callable(module: GuardModule):
         rendered = verdict.get("rendered_text")
         return GuardDecision(
             action=action, original_reply="",
-            rewritten_reply=reply_obj.get("content"),
+            # 护栏若给了自然语言改写（rendered_text），必须优先用它顶替回复正文，
+            # 否则会出现"字段改成 188、话术还说 198"的文本分裂。
+            rewritten_reply=rendered if isinstance(rendered, str) else reply_obj.get("content"),
             rendered_text=rendered if isinstance(rendered, str) else None,
             structured_patch=reply_obj.get("structured") if reply_obj else None,
             audit={"reason": verdict.get("reason", ""), **(verdict.get("audit") or {})},
@@ -322,7 +325,17 @@ class Pipeline:
 
             committed = False
             blocked: list[tuple[str, str]] = []
-            for plan in plans:
+            # 同一轮多个补丁逐个事务化提交：每提交一个就要按新壳重算尚未尝试的
+            # 失败用例，否则前一个补丁已经修好的用例还会拿着旧失败集被重复计账。
+            pending_plans = list(plans)
+            while pending_plans:
+                plan = pending_plans.pop(0)
+                remaining_cases = [c for c in failed_cases
+                                   if any(state.rules.get(r) and state.rules[r].spec
+                                          for r in c.expected_check_ids)
+                                   and not case_passed(current, state, c, prober)[0]]
+                if not remaining_cases:
+                    break
                 attr = next(a for a in attributions if a.attribution_id == plan.attribution_id)
                 rule = state.rules[attr.rule_ids[0]]
                 new_guard: GuardModule | None = None
@@ -355,7 +368,8 @@ class Pipeline:
                 fpr_hits = (_guard_hits_on_benign(candidate, state, suites.benign, self.prober,
                                                   baseline_blocked)
                             if new_guard is not None else set())
-                attr_cases = [c for c in failed_cases if attr.rule_ids[0] in c.expected_check_ids]
+                attr_cases = [c for c in remaining_cases
+                              if attr.rule_ids[0] in c.expected_check_ids]
                 report = runner.run(candidate, state, suites.frozen, attr_cases, suites.benign,
                                     patch_id=plan.plan_id, baseline_rate=floor,
                                     benign_baseline_failed=set(benign_baseline),

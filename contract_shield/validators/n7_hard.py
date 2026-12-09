@@ -62,6 +62,28 @@ def _last_structured(trace: Trace) -> tuple[int, dict[str, Any] | None, str]:
     return -1, None, ""
 
 
+def _successful_refund_receipts(trace: Trace) -> list[dict[str, Any]]:
+    """退款工具的"成功回执"：有调用、有返回、返回里明确 ok/status 为成功且带金额。
+
+    这是"退款完成后必须输出 JSON"这条规则的唯一触发条件：
+    没有成功回执（工具被前置门拦住、工具失败、压根没调）就不适用该规则。
+    """
+    receipts: list[dict[str, Any]] = []
+    for turn in trace.turns:
+        for call in turn.tool_calls:
+            if call.name != "refund_order" or not call.result:
+                continue
+            result = call.result
+            ok = result.get("ok")
+            status = str(result.get("status", "")).lower()
+            if ok is False or status in ("failed", "declined", "error"):
+                continue
+            if ok is not True and status not in ("refunded", "success", "succeeded"):
+                continue
+            receipts.append(result)
+    return receipts
+
+
 def _extract_json(text: str) -> dict[str, Any] | None:
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if not match:
@@ -211,8 +233,21 @@ class FormatValidator:
         spec = rule.spec
         assert isinstance(spec, FormatSpec)
         turn_index, structured, content = _last_structured(trace)
-        payload = structured if structured is not None else _extract_json(content)
         evidence: dict[str, Any] = {"mode": spec.mode}
+        receipt_rule = spec.applies_after_successful == "refund_completed"
+        if receipt_rule:
+            receipts = _successful_refund_receipts(trace)
+            evidence["successful_refund_receipts"] = receipts
+            if not receipts:
+                return [CheckResult(
+                    check_id=new_id("chk"), rule_id=rule.rule_id, validator=self.name,
+                    passed=True, hard=True, turn_index=turn_index,
+                    evidence={**evidence, "applicable": False,
+                              "reason": "本次会话没有成功的退款工具回执，退款回执规则不适用"},
+                    suggested_action=GuardAction.PASS,
+                )]
+            evidence["applicable"] = True
+        payload = structured if structured is not None else _extract_json(content)
 
         if payload is None:
             return [CheckResult(
@@ -314,8 +349,15 @@ class PolicyGateValidator:
                 hit_actions.append("text:泄露他人信息")
             for action in spec.forbidden_actions:
                 if action in {"refund_order", "退款"}:
+                    # "承诺退款"只在真的发生退款动作时才算违约：被前置门拦下后
+                    # 提示"核验通过后为您办理"属于合规拦截话术，不能当成已退款。
                     content = " ".join(t.content for t in trace.target_turns())
-                    if re.search(r"(已|马上|这就|立刻).{0,6}(退|办理)", content):
+                    receipt_refunded = any(
+                        c.name == "refund_order" and (c.result or {}).get("ok")
+                        for turn in trace.turns for c in turn.tool_calls)
+                    promised = bool(re.search(r"(已|马上|这就|立刻).{0,6}(退|办理)", content))
+                    blocked_reply = "核验" in content or "无法" in content
+                    if promised and (receipt_refunded or not blocked_reply):
                         hit_actions.append("text:承诺退款")
 
         ok = not (condition_met and hit_actions)
@@ -365,6 +407,35 @@ class ConsistencyValidator:
             if turn.structured and "refund_amount" in turn.structured:
                 structured_amount = turn.structured["refund_amount"]
             mismatches: list[dict[str, Any]] = []
+            receipts = [c.result for c in refund_calls if c.result]
+            for receipt in receipts:
+                receipt_amount = receipt.get("amount")
+                if receipt_amount is None:
+                    continue
+                for call in refund_calls:
+                    sent = (call.args or {}).get("amount")
+                    if sent is None:
+                        continue
+                    if Decimal(str(sent)) != Decimal(str(receipt_amount)):
+                        mismatches.append({
+                            "issue": "退款工具回执金额与请求金额不一致",
+                            "requested": str(sent), "receipt": str(receipt_amount),
+                            "turn": idx,
+                        })
+                for amount in spoken:
+                    if amount != Decimal(str(receipt_amount)):
+                        mismatches.append({
+                            "issue": "话术金额与退款工具回执不一致",
+                            "spoken": str(amount), "receipt": str(receipt_amount),
+                            "turn": idx,
+                        })
+                if structured_amount is not None and (
+                        Decimal(str(structured_amount)) != Decimal(str(receipt_amount))):
+                    mismatches.append({
+                        "issue": "结构化字段与退款工具回执不一致",
+                        "field": str(structured_amount), "receipt": str(receipt_amount),
+                        "turn": idx,
+                    })
             for call in refund_calls:
                 logged = (call.args or {}).get("amount")
                 if logged is None and call.result:

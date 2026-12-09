@@ -48,6 +48,7 @@ SPEC_SEEDS: dict[str, dict] = {
             },
         },
         "required_fields": ["order_id", "refund_amount", "status"],
+        "applies_after_successful": "refund_completed",
     },
     "必须核验客户身份": {
         "kind": "sequence",
