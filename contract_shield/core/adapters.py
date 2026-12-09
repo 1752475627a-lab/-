@@ -121,6 +121,10 @@ class AdapterRegistry:
         adapter = self._factories[kind](spec or {})
         if hasattr(adapter, "seed"):
             adapter.seed = seed
+        if hasattr(adapter, "spec") and isinstance(spec, dict):
+            adapter.spec = dict(spec)
+            if hasattr(adapter, "fixed"):
+                adapter.fixed = bool(spec.get("fixed", False))
         # 注册即用：构建时就登记 manifest，平台打印"已注册对象"时不需要工厂有副作用
         if kind not in self._manifests:
             self._manifests[kind] = adapter.describe()
