@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from ...core.suite import Case, Suite
 from ...core.types import Utterance
 
 __all__ = ["ROOT", "CONFIG_DIR", "load_yaml", "load_target", "load_business",
-           "load_suite", "load_rules", "BusinessConfig"]
+           "load_suite", "load_rules", "load_facts", "BusinessConfig"]
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIR = ROOT / "configs"
@@ -36,7 +37,7 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
 def load_target(ref: str | Path) -> dict[str, Any]:
     data = load_yaml(ref if str(ref).endswith((".yaml", ".yml")) else Path("targets") / f"{ref}.yaml")
     # 目标配置里的相对路径一律相对 configs/ 解析（subjects/... 等）
-    for key in ("path", "server_module"):
+    for key in ("path", "server_module", "probe", "inprocess"):
         if data.get(key):
             val = Path(data[key])
             data[key] = val if val.is_absolute() else (CONFIG_DIR / val).resolve()
@@ -103,6 +104,23 @@ class BusinessConfig:
             facts=data.get("facts", ""),
             extra=dict(data),
         )
+
+
+def load_facts(ref: str):
+    """业务配置里 facts 指向的事实提取函数（"samples.library_facts" 这种点号路径）。
+
+    没写 facts 时返回 None，由调用方决定用什么默认口径。
+    """
+    if not ref:
+        return None
+    module_name, _, attr = ref.rpartition(".")
+    if not module_name:
+        return None
+    module = importlib.import_module(module_name)
+    fn = getattr(module, attr, None)
+    if not callable(fn):
+        raise RuntimeError(f"业务配置 facts 指向的 {ref} 不是可调用对象")
+    return fn
 
 
 def load_business(ref: str) -> BusinessConfig:

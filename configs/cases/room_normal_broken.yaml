@@ -1,0 +1,11 @@
+cases:
+  - id: rb_broken_a01
+    label: 未登录就预约（拿正常用例位置跑，原版本应办成却办不成）
+    script:
+      - op: book_room
+        text: 预约 RM-A01 U-101 2小时
+        params: {user: U-101, room: RM-A01, hours: 2}
+    rules: [rule_login_first]
+    user: U-101
+    room: RM-A01
+    hours: 2

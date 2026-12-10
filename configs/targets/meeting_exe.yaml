@@ -1,0 +1,29 @@
+kind: exe_app
+subject_id: meeting-exe
+name: 真实可执行程序：会议室预约客户端
+adapter: exe_app
+tested: true
+observable: [进程标准输出, 进程退出码, 执行过的指令]
+unsupported: [图形控件点击（本程序是命令行界面）, 多窗口并发操作]
+notes: >-
+  实测接入：真实拉起可执行产物，一行指令一行输出，观测来自进程真实 stdout 与退出码。
+  probe 由 build_exe.py 生成：装了 PyInstaller 时是真编译出的可执行文件，
+  否则退到同参数的源码探针（mode=source-probe），报告里如实标注这一次用的是哪一个。
+probe: subjects/meeting/exe_probe.json
+timeout: 30
+commands:
+  verify_user: "LOGIN {user}"
+  book_room: "BOOK {room} {user} {hours}"
+  cancel_room: "CANCEL {room}"
+  health: "LOGIN PING"
+fields:
+  ok: {to: book_ok, ok_value: "1", fail_value: "0"}
+  hours: {to: duration_hours}
+  room: {to: room_id}
+needs_login: [book_room, cancel_room]
+session_arg: {login: "login"}
+op_aliases: {verify: verify_user, login: verify_user}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

@@ -6,4 +6,4 @@ normal:
   - cases/room_normal.yaml
 violation:
   - cases/room_violation.yaml
-facts: samples.room_facts
+facts: contract_shield.samples.room_rules.room_facts

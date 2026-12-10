@@ -1,0 +1,9 @@
+business: repair
+name: 设备报修受理
+rules:
+  - rules/repair_rules.yaml
+normal:
+  - cases/repair_normal.yaml
+violation:
+  - cases/repair_violation.yaml
+facts: contract_shield.samples.repair_rules.repair_facts

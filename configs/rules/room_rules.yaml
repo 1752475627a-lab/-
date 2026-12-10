@@ -6,6 +6,7 @@ rules:
     expected: "4"
     severity: high
     strict: true
+    notes: 只约束真的办成的预约；被业务明确拒绝的请求不构成超时预约
   - id: rule_disabled_no_book
     text: 已停用的会议室不得预约
     kind: forbids

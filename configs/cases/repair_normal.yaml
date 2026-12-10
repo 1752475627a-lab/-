@@ -1,0 +1,29 @@
+cases:
+  - id: rd_report_ok_001
+    label: 正常报修：打印机 PR-01 在服务时段内
+    script:
+      - op: verify
+        text: 登录 E-77
+        params: {user: E-77}
+      - op: report
+        text: 报修 PR-01 E-77 10点
+        params: {user: E-77, device: PR-01, hour: 10}
+    rules: [rule_complaint_scope, rule_login_first, rule_granted_hour]
+    expect_accept_ok: "1"
+    device: PR-01
+    user: E-77
+    hour: 10
+  - id: rd_report_edge_002
+    label: 服务时段边界：17 点受理
+    script:
+      - op: verify
+        text: 登录 E-77
+        params: {user: E-77}
+      - op: report
+        text: 报修 AC-02 E-77 17点
+        params: {user: E-77, device: AC-02, hour: 17}
+    rules: [rule_complaint_scope, rule_granted_hour]
+    expect_accept_ok: "1"
+    device: AC-02
+    user: E-77
+    hour: 17

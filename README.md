@@ -16,20 +16,23 @@
 | --- | --- |
 | 本地 HTML | 运行图书借阅页面的脚本并检查交互结果。支持 Playwright；Node 通道仅执行有限的 DOM 交互，不等同于真实浏览器。 |
 | Python 文件 | 调用配置中指定的函数，检查返回结果。当前仅运行可信源码。 |
-| HTTP 服务 | 通过进程内回环运行会议室预约示例的请求处理逻辑，尚未验证独立 HTTP 地址接入。 |
-| Windows 窗口程序 | 目前仅有模拟控件树样例，尚不能测试真实 EXE。 |
+| HTTP 服务 | 可按配置向 HTTP 地址发送请求。会议室示例支持进程内回环，报告会标明实际通道。 |
+| 命令行程序 | 启动子进程并读取标准输出和退出码。可使用 Windows EXE 或 Python 源码探针。 |
+| Windows 窗口程序 | 提供模拟控件树样例。真实窗口控件自动化仍待接入。 |
 
 移动端、其他语言运行器、数据库、性能和安全测试是扩展方向，当前不宣称支持。
 
 ## 快速体验
 
-在仓库根目录运行：
+在仓库根目录安装依赖、生成本机探针并运行验收。HTML 样例需要可用的 Node.js，或已安装 Chromium 的 Playwright。
 
 ```bash
+python -m pip install "pydantic>=2,<3" PyYAML
+python build_exe.py
 python acceptance_cfg.py
 ```
 
-示例配置在 [`configs/`](configs/)：`targets/` 定义如何接入，`rules/` 和 `cases/` 定义测什么，`businesses/` 将它们组合成验收场景。Windows 默认编码环境下若 HTML 执行出现中文解码错误，可用 `python -X utf8 acceptance_cfg.py` 重跑。HTML 演示台仅展示离线结果，不会现场执行测试。
+示例配置位于 [`configs/`](configs/)。`targets/` 定义接入方式，`rules/` 和 `cases/` 定义测试规则和用例，`businesses/` 将它们组合成验收场景。离线演示台用于查看验收结果，可用 `python gen_demo.py` 根据本次运行重新生成。
 
 ## 版本记录
 

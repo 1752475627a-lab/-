@@ -1,0 +1,29 @@
+kind: url_http
+subject_id: meeting-url-fixed
+name: 独立 HTTP 地址：会议室预约服务（修复版）
+adapter: url_http
+tested: true
+notes: 修复版只换 URL / 服务进程入口，请求路径、字段绑定、操作映射全部复用。
+base_url: http://127.0.0.1:8766
+inprocess: subjects/meeting/meeting_server_fixed.py
+timeout: 5
+business_ok_field: ok
+# 客户实际要了多少小时：服务端拒绝时也要记下来，规则才有据可判
+record_request:
+  duration_hours: hours
+  room_id: room_id
+fields:
+  ok: {to: book_ok, ok_value: "1", fail_value: "0"}
+  duration_hours: {to: duration_hours, if: business_ok}
+  room_id: {to: room_id, if: business_ok}
+requests:
+  book: {path: /book, body: {room_id: "", user_id: "", hours: 0, logged_in: true}}
+  cancel: {path: /cancel, body: {room_id: "", user_id: "", logged_in: true}}
+bindings:
+  book: {room_id: room, user_id: user, hours: hours}
+  cancel: {room_id: room, user_id: user}
+op_aliases: {verify: verify_user, login: verify_user}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

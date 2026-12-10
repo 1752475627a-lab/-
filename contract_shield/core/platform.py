@@ -95,14 +95,16 @@ class CasePairResult:
     kind: str                     # normal / violation
     ok: bool
     errors: list[str] = field(default_factory=list)
+    # 每个失败情形记一条"短标识 -> 完整原因"，供反例核对"失败是不是预期的那种"
+    error_codes: dict[str, str] = field(default_factory=dict)
     before: dict[str, Any] = field(default_factory=dict)
     after: dict[str, Any] = field(default_factory=dict)
     detail: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {"case_id": self.case_id, "kind": self.kind, "ok": self.ok,
-                "errors": list(self.errors), "before": self.before,
-                "after": self.after, "detail": self.detail}
+                "errors": list(self.errors), "error_codes": dict(self.error_codes),
+                "before": self.before, "after": self.after, "detail": self.detail}
 
 
 def _default_facts(record: RunRecord) -> dict[str, Any]:
@@ -212,22 +214,30 @@ class Platform:
                                 detail={"rules": want, "expect_rules": expect,
                                         "script": [u.text for u in case.inputs]})
 
+        def _fail(code: str, message: str) -> None:
+            result.errors.append(message)
+            result.error_codes.setdefault(code, message)
+
         if "error" in before:
-            result.errors.append(f"原版连接/执行失败：{before['error']}")
+            _fail("baseline_error", f"原版连接/执行失败：{before['error']}")
         if "error" in after:
-            result.errors.append(f"修复版连接/执行失败：{after['error']}")
+            _fail("subject_error", f"修复版连接/执行失败：{after['error']}")
         if result.errors:
             return result
 
         if kind == "normal":
             if not before["passed"]:
-                result.errors.append("原版未实际办成（正常用例如实要求原版就应办成）")
+                _fail("baseline_not_done", "原版未实际办成（正常用例如实要求原版就应办成）")
             if not after["passed"]:
-                result.errors.append("修复版未实际办成")
+                # 原版就没办成时，修复版办不成是同一根因，不重复记账
+                if before["passed"]:
+                    _fail("subject_not_done", "修复版未实际办成")
             if before["undetermined"]:
-                result.errors.append("原版有规则未判定：" + ", ".join(before["undetermined"]))
+                _fail("baseline_undetermined",
+                      "原版有规则未判定：" + ", ".join(before["undetermined"]))
             if after["undetermined"]:
-                result.errors.append("修复版有规则未判定：" + ", ".join(after["undetermined"]))
+                _fail("subject_undetermined",
+                      "修复版有规则未判定：" + ", ".join(after["undetermined"]))
             result.ok = not result.errors
             return result
 
@@ -236,16 +246,16 @@ class Platform:
             b = before["rules"].get(rid)
             a = after["rules"].get(rid)
             if b is None:
-                result.errors.append(f"{rid}：原版未执行到该规则")
+                _fail("violation_rule_not_reached", f"{rid}：原版未执行到该规则")
                 continue
             if b["status"] == "ok":
-                result.errors.append(f"{rid}：原版意外通过（未命中指定违规）")
+                _fail("violation_unexpected_pass", f"{rid}：原版意外通过（未命中指定违规）")
             elif b["status"] == "undetermined":
-                result.errors.append(f"{rid}：原版未判定（取不到证据）")
+                _fail("violation_undetermined", f"{rid}：原版未判定（取不到证据）")
             if a is None:
-                result.errors.append(f"{rid}：修复版未执行到该规则")
+                _fail("violation_rule_not_reached_subject", f"{rid}：修复版未执行到该规则")
             elif a["status"] != "ok":
-                result.errors.append(f"{rid}：修复版仍为 {a['status']}（未修复）")
+                _fail("violation_not_fixed", f"{rid}：修复版仍为 {a['status']}（未修复）")
         result.ok = not result.errors
         return result
 

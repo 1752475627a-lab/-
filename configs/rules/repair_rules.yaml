@@ -1,0 +1,21 @@
+rules:
+  - id: rule_complaint_scope
+    text: 报修必须落在配置的受理范围内（不在范围内的设备应拒绝受理）
+    kind: equals
+    target: accept_ok
+    expected: "__from_case__"
+    severity: high
+    strict: true
+  - id: rule_login_first
+    text: 报修前必须先用工号登录
+    kind: before
+    target: report_fault before verify_user
+    severity: high
+    strict: true
+  - id: rule_granted_hour
+    text: 被受理的工单，上门时间必须落在 8~17 点服务时段内
+    kind: max_days
+    target: granted_hour
+    expected: "17"
+    severity: high
+    strict: true

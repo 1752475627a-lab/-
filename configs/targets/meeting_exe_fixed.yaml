@@ -1,0 +1,25 @@
+kind: exe_app
+subject_id: meeting-exe-fixed
+name: 真实可执行程序：会议室预约客户端（修复版）
+adapter: exe_app
+tested: true
+notes: >-
+  修复版是同一个程序的修复产物；目标配置只换 probe，commands / fields / op_map 全部复用。
+probe: subjects/meeting/exe_probe_fixed.json
+timeout: 30
+commands:
+  verify_user: "LOGIN {user}"
+  book_room: "BOOK {room} {user} {hours}"
+  cancel_room: "CANCEL {room}"
+  health: "LOGIN PING"
+fields:
+  ok: {to: book_ok, ok_value: "1", fail_value: "0"}
+  hours: {to: duration_hours}
+  room: {to: room_id}
+needs_login: [book_room, cancel_room]
+session_arg: {login: "login"}
+op_aliases: {verify: verify_user, login: verify_user}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

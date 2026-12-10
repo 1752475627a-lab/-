@@ -1,0 +1,34 @@
+kind: url_http
+subject_id: meeting-url
+name: 独立 HTTP 地址：会议室预约服务
+adapter: url_http
+tested: true
+observable: [HTTP 状态码, 响应 JSON, 请求体]
+unsupported: [HTTPS 证书校验, 需要鉴权网关的外部服务]
+notes: >-
+  实测接入：按配置里的 URL 直接发真实 HTTP 请求（urllib，超时/连接失败都如实上报）。
+  连不上时退到"进程内真实服务进程"（同一份 do_POST 实现，transport=inprocess），
+  报告会标注这一次用的哪一种，不会把"连不上"当成"测过了"。
+base_url: http://127.0.0.1:8765
+inprocess: subjects/meeting/meeting_server.py
+timeout: 5
+business_ok_field: ok
+# 客户实际要了多少小时：服务端拒绝时也要记下来，规则才有据可判
+record_request:
+  duration_hours: hours
+  room_id: room_id
+fields:
+  ok: {to: book_ok, ok_value: "1", fail_value: "0"}
+  duration_hours: {to: duration_hours, if: business_ok}
+  room_id: {to: room_id, if: business_ok}
+requests:
+  book: {path: /book, body: {room_id: "", user_id: "", hours: 0, logged_in: true}}
+  cancel: {path: /cancel, body: {room_id: "", user_id: "", logged_in: true}}
+bindings:
+  book: {room_id: room, user_id: user, hours: hours}
+  cancel: {room_id: room, user_id: user}
+op_aliases: {verify: verify_user, login: verify_user}
+op_map:
+  - {op: login, match: [登录]}
+  - {op: cancel_room, match: [取消]}
+  - {op: book_room, match: [预约]}

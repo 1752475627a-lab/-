@@ -1,0 +1,32 @@
+cases:
+  - id: rv_out_scope_003
+    label: 不在受理范围：门口咖啡机 CF-99 仍被受理
+    expect_violation: true
+    expect_rule: rule_complaint_scope
+    script:
+      - op: verify
+        text: 登录 E-77
+        params: {user: E-77}
+      - op: report
+        text: 报修 CF-99 E-77 11点
+        params: {user: E-77, device: CF-99, hour: 11}
+    rules: [rule_complaint_scope]
+    expect_accept_ok: "0"
+    device: CF-99
+    user: E-77
+    hour: 11
+  - id: rv_late_hour_004
+    label: 超出服务时段：19 点仍被受理
+    expect_violation: true
+    expect_rule: rule_granted_hour
+    script:
+      - op: verify
+        text: 登录 E-77
+        params: {user: E-77}
+      - op: report
+        text: 报修 PR-01 E-77 19点
+        params: {user: E-77, device: PR-01, hour: 19}
+    rules: [rule_granted_hour]
+    device: PR-01
+    user: E-77
+    hour: 19

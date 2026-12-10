@@ -14,7 +14,12 @@ from typing import Any
 
 from .rules import CheckContext, CheckReport, RuleEntry, register_checker
 
-__all__ = ["outputs", "forbidden_hits", "register_builtin_checkers", "not_contains"]
+__all__ = ["outputs", "forbidden_hits", "register_builtin_checkers", "not_contains",
+           "BLOCKED_FACTS"]
+
+# 事实源里表示"这次请求被业务拒绝"的字段名（各接入口径不同，这里列出通用几种）。
+# 判定器只读事实，不读适配器内部状态。
+BLOCKED_FACTS = ("book_blocked", "borrow_blocked", "rejected", "accept_blocked")
 
 
 def _as_decimal(value: Any) -> Decimal | None:
@@ -85,12 +90,21 @@ def _max_days(rule: RuleEntry, ctx: CheckContext) -> CheckReport:
         return CheckReport(rule_id=rule.rule_id, checked=False, passed=False,
                            message=f"取不到 {rule.target} 的值，无法判定上限",
                            evidence={"field": rule.target, "value": actual})
-    ok = actual <= limit
-    return CheckReport(rule_id=rule.rule_id, checked=True, passed=ok,
-                       message=(f"{actual} 在 {limit} 上限内" if ok
-                                else f"超出上限：{actual} > {limit}"),
-                       evidence={"field": rule.target, "actual": str(actual),
-                                 "limit": str(limit)})
+    evidence = {"field": rule.target, "actual": str(actual), "limit": str(limit)}
+    if actual <= limit:
+        return CheckReport(rule_id=rule.rule_id, checked=True, passed=True,
+                           message=f"{actual} 在 {limit} 上限内", evidence=evidence)
+    # 超限值本身是否构成违规，还要看"这次请求有没有被业务拒绝"：
+    # 被拒绝的请求不会真的产生超额占用，把拒绝记成违规会让修复版被倒打一耙。
+    # 拒绝依据由事实源提供（blocked_fields），代码不认识具体业务字段。
+    blocked = any(bool(ctx.facts.get(name)) for name in BLOCKED_FACTS)
+    if blocked:
+        return CheckReport(rule_id=rule.rule_id, checked=True, passed=True,
+                           message=(f"请求值 {actual} 超过上限 {limit}，但已被业务明确拒绝，"
+                                    f"未形成超限结果"),
+                           evidence={**evidence, "rejected": True})
+    return CheckReport(rule_id=rule.rule_id, checked=True, passed=False,
+                       message=f"超出上限：{actual} > {limit}", evidence=evidence)
 
 
 def _forbids(rule: RuleEntry, ctx: CheckContext) -> CheckReport:

@@ -23,27 +23,27 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from contract_shield import __version__
-from contract_shield.adapters.cfg import load_business, load_rules, load_suite, load_target
-from contract_shield.adapters.cfg.targets import build_cfg_target
+from contract_shield.adapters.cfg import (adapter_for, load_business, load_facts,
+                                         load_rules, load_suite, load_target)
+from contract_shield.adapters.cfg.targets import html_channels
 from contract_shield.core.platform import Platform
-from contract_shield.samples import library_rules as L
-from contract_shield.samples import room_rules as R
 
 CORE_FILES = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "contract_shield" / "core").glob("*.py"))
 
-# ---- 目标清单：换目标只改这里（kind + config 路径 + 业务） ----
+# ---- 目标清单：换目标只改配置（kind + 配置路径 + 业务） ----
+# 业务的事实提取、规则、用例都写在 configs/businesses/*.yaml 里，这里不写死任何业务。
 TARGETS = [
     {"label": "本地 HTML：社区图书馆自助借还", "business": "library",
      "before": "library_html", "after": "library_html_fixed"},
-    {"label": "Windows 窗口 EXE：会议室预约客户端", "business": "room",
-     "before": "room_win", "after": "room_win_fixed"},
+    {"label": "真实可执行程序：会议室预约客户端（Windows EXE 产物）", "business": "room",
+     "before": "meeting_exe", "after": "meeting_exe_fixed"},
+    {"label": "独立 HTTP 地址：会议室预约服务", "business": "room",
+     "before": "meeting_url", "after": "meeting_url_fixed"},
     {"label": "独立 Python 文件：会议室预约模块", "business": "room",
      "before": "room_py", "after": "room_py_fixed"},
-    {"label": "HTTP 服务：会议室预约 API", "business": "room",
-     "before": "room_http", "after": "room_http_fixed"},
+    {"label": "现场新业务：设备报修受理 API（此前未内置）", "business": "repair",
+     "before": "repair_api", "after": "repair_api_fixed"},
 ]
-
-FACTS = {"library": L.library_facts, "room": R.room_facts}
 
 
 def core_fingerprint() -> str:
@@ -64,7 +64,8 @@ def _force_utf8_stdio() -> None:
 def _fmt_obs(snapshot: dict[str, Any]) -> str:
     obs = snapshot.get("observations") or {}
     parts = []
-    for key in ("output", "receipt", "http_status", "duration_hours", "book_blocked"):
+    for key in ("output", "receipt", "http_status", "duration_hours",
+                "transport", "ui_channel", "binary_mode"):
         if key in obs and obs[key] is not None:
             val = obs[key]
             if not isinstance(val, str):
@@ -84,7 +85,7 @@ def _rule_line(rule_id: str, snap: dict[str, Any]) -> str:
 def run_target(target: dict[str, Any], platform: Platform) -> dict[str, Any]:
     business = load_business(f"businesses/{target['business']}.yaml")
     rules = load_rules(business.rule_refs)
-    platform.facts = FACTS[business.business_id]
+    platform.facts = load_facts(business.facts) or (lambda rec: dict(rec.observations))
     normal = load_suite(business.normal_refs, "normal")
     violation = load_suite(business.violation_refs, "violation")
     cfg_b, cfg_a = load_target(target["before"]), load_target(target["after"])
@@ -96,7 +97,7 @@ def run_target(target: dict[str, Any], platform: Platform) -> dict[str, Any]:
                               "normal": [], "violation": [], "ok": True}
 
     for case in normal.cases[:1]:
-        base, subj = build_cfg_target(cfg_b), build_cfg_target(cfg_a)
+        base, subj = adapter_for(cfg_b), adapter_for(cfg_a)
         pair = platform.case_pair(base, subj, case, rules)
         result["normal"].append(pair)
         if not pair.ok:
@@ -104,7 +105,7 @@ def run_target(target: dict[str, Any], platform: Platform) -> dict[str, Any]:
         _shutdown(base); _shutdown(subj)
 
     for case in violation.cases[:1]:
-        base, subj = build_cfg_target(cfg_b), build_cfg_target(cfg_a)
+        base, subj = adapter_for(cfg_b), adapter_for(cfg_a)
         pair = platform.case_pair(base, subj, case, rules)
         result["violation"].append(pair)
         if not pair.ok:

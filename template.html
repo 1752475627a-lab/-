@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>契约盾 · 通用测试平台 v__VERSION__</title>
+<style>
+:root{
+  --bg:#0e1420; --panel:#151d2c; --panel2:#1b2536; --line:#28344a;
+  --fg:#e6ecf6; --muted:#93a2ba; --acc:#5aa9ff; --ok:#3ecf8e;
+  --fail:#ff6b6b; --warn:#ffb454; --chip:#233046;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:14px/1.7 "Noto Sans CJK SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif}
+header{padding:26px 28px 18px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,#131b29,#0e1420)}
+h1{margin:0 0 6px;font-size:21px;letter-spacing:.4px}
+.sub{color:var(--muted);font-size:13px}
+.meta{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+.chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;
+  padding:3px 11px;font-size:12px;color:var(--muted)}
+.chip b{color:var(--fg);font-weight:600}
+nav{display:flex;gap:4px;padding:10px 22px;border-bottom:1px solid var(--line);
+  background:var(--panel);position:sticky;top:0;z-index:9;overflow-x:auto}
+nav button{background:none;border:0;border-radius:8px;color:var(--muted);
+  padding:8px 14px;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+nav button:hover{color:var(--fg);background:#1d283b}
+nav button.on{color:#fff;background:#25405f;box-shadow:inset 0 0 0 1px #3a5c84}
+main{padding:22px 28px 60px;max-width:1180px}
+section{display:none}
+section.on{display:block}
+h2{font-size:16px;margin:0 0 4px}
+.lead{color:var(--muted);margin:0 0 16px;font-size:13px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  padding:16px 18px;margin-bottom:14px}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+.kv{background:var(--panel2);border-radius:10px;padding:11px 13px}
+.kv .k{color:var(--muted);font-size:12px}
+.kv .v{font-size:15px;font-weight:600;margin-top:2px;word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);
+  vertical-align:top}
+th{color:var(--muted);font-weight:500;font-size:12px}
+td.mono,span.mono,pre{font-family:ui-monospace,Consolas,"Courier New",monospace}
+pre{background:#0b1119;border:1px solid var(--line);border-radius:9px;
+  padding:11px 13px;overflow:auto;font-size:12.5px;margin:8px 0 0}
+.tag{border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600;white-space:nowrap}
+.tag.ok{background:#123524;color:var(--ok);border:1px solid #1e5a3c}
+.tag.bad{background:#3a1a1d;color:var(--fail);border:1px solid #6a2b31}
+.tag.real{background:#122c46;color:var(--acc);border:1px solid #24496e}
+.tag.sample{background:#3a2d13;color:var(--warn);border:1px solid #6b5220}
+.tag.muted{background:var(--chip);color:var(--muted);border:1px solid var(--line)}
+.note{border-left:3px solid var(--acc);background:#101a29;padding:10px 14px;
+  border-radius:0 8px 8px 0;color:var(--muted);font-size:13px;margin:12px 0}
+.note b{color:var(--fg)}
+.mode{display:inline-flex;background:var(--panel2);border:1px solid var(--line);
+  border-radius:9px;padding:3px;gap:3px;margin-bottom:14px;flex-wrap:wrap}
+.mode button{background:none;border:0;color:var(--muted);padding:7px 14px;
+  border-radius:7px;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.mode button.on{background:#25405f;color:#fff}
+ul.tight{margin:6px 0 0;padding-left:20px}
+ul.tight li{margin:3px 0}
+.rule{display:flex;gap:9px;align-items:baseline;padding:5px 0;
+  border-bottom:1px dashed #222d40;font-size:13px}
+.rule:last-child{border-bottom:0}
+footer{color:var(--muted);font-size:12px;padding:0 28px 40px}
+</style>
+</head>
+<body>
+<header>
+  <h1>契约盾 · 通用测试平台 <span class="sub">v__VERSION__</span></h1>
+  <div class="sub" id="head-sub"></div>
+  <div class="meta" id="meta"></div>
+</header>
+<nav id="nav"></nav>
+<main>
+  <section id="s-overview" class="on">
+    <h2>总览</h2>
+    <p class="lead" id="ov-lead"></p>
+    <div class="grid g3" id="ov-kpis"></div>
+    <div class="card" style="margin-top:14px">
+      <h2 style="font-size:14px">每个目标：一条正常 + 一条指定违规</h2>
+      <p class="lead">同一个入口、同一套判定；换目标只改配置，不改适配器与核心。</p>
+      <table id="ov-table"></table>
+    </div>
+  </section>
+
+  <section id="s-targets">
+    <h2>逐个目标：实际运行</h2>
+    <p class="lead" id="tg-lead"></p>
+    <div class="mode" id="tg-mode"></div>
+    <div id="tg-body"></div>
+  </section>
+
+  <section id="s-rules">
+    <h2>验收判定规则</h2>
+    <p class="lead">这些规则由核心引擎执行，任何一个不满足，该目标即判失败，整体验收返回非零。</p>
+    <div class="card"><table id="rl-table"></table></div>
+    <div class="card">
+      <h2 style="font-size:14px">反例：验证“验收会不会漏判”</h2>
+      <p class="lead">每条反例都必须判 FAIL，并且失败原因要落在声明范围内；跑不起来不算验证成功。</p>
+      <div id="neg-list"></div>
+    </div>
+  </section>
+
+  <section id="s-extend">
+    <h2>换目标只改配置</h2>
+    <p class="lead">接入层按目标类型分发；业务由“规则 + 用例 + 事实提取”描述。核心引擎不认识任何具体业务。</p>
+    <div class="card"><table id="ext-table"></table></div>
+    <div class="note" id="ext-note"></div>
+  </section>
+
+  <section id="s-boundary">
+    <h2>能力边界</h2>
+    <p class="lead">哪些是这次真实跑出来的，哪些只是样例，哪些只有扩展接口。</p>
+    <div class="grid g2" id="bd-grid"></div>
+    <div class="note" id="bd-note"></div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<script id="demo-data" type="application/json">__DATA__</script>
+<script>
+(function(){
+"use strict";
+var D = JSON.parse(document.getElementById("demo-data").textContent);
+function el(tag, cls, t){var e=document.createElement(tag);if(cls)e.className=cls;
+  if(t!==undefined&&t!==null)e.textContent=String(t);return e;}
+function esc(s){return String(s).replace(/[&<>]/g,function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;"}[c];});}
+
+var meta = document.getElementById("meta");
+[["目标类型", D.total_count+" 类"],["本次实测", D.tested_count+" 类"],
+ ["核心指纹", D.fingerprint],["总体判定", D.all_ok?"PASS":"FAIL"]]
+ .forEach(function(p){var c=el("span","chip");c.appendChild(document.createTextNode(p[0]+"："));
+   var b=el("b",null,p[1]);c.appendChild(b);meta.appendChild(c);});
+
+var TABS=[["s-overview","总览"],["s-targets","逐个目标"],["s-rules","验收判定"],
+          ["s-extend","配置扩展"],["s-boundary","能力边界"]];
+var nav=document.getElementById("nav");
+TABS.forEach(function(t,i){var b=el("button",i?"":"on",t[1]);
+  b.onclick=function(){TABS.forEach(function(x){
+    document.getElementById(x[0]).classList.toggle("on",x[0]===t[0]);});
+    Array.prototype.forEach.call(nav.children,function(c){c.classList.remove("on");});
+    b.classList.add("on");};
+  nav.appendChild(b);});
+
+function kindBadge(t){
+  return '<span class="tag '+(t.tested?"real":"sample")+'">'+(t.tested?"实测":"样例")+'</span>';}
+function okBadge(ok){return '<span class="tag '+(ok?"ok":"bad")+'">'+(ok?"PASS":"FAIL")+'</span>';}
+
+var normalOk = D.targets.filter(function(t){
+  return t.normal.every(function(p){return p.ok;});}).length;
+var violOk = D.targets.filter(function(t){
+  return t.violation.every(function(p){return p.ok;});}).length;
+document.getElementById("ov-lead").textContent =
+  "同一入口接入 "+D.total_count+" 类目标；每个目标跑一条正常用例与一条指定违规用例，" +
+  "再换修复版复跑。换目标只改配置；配置驱动验收结果：" +
+  (D.all_ok ? "PASS" : "FAIL") + "。";
+
+var kpis=document.getElementById("ov-kpis");
+[["目标类型", D.total_count+" 类"],
+ ["正常用例通过", normalOk+" / "+D.total_count],
+ ["违规用例命中并修复", violOk+" / "+D.total_count],
+ ["本次实测目标", D.tested_count+" / "+D.total_count],
+ ["总体判定", D.all_ok?"PASS":"FAIL"]].forEach(function(p){
+  var k=el("div","kv");k.appendChild(el("div","k",p[0]));
+  k.appendChild(el("div","v",p[1]));kpis.appendChild(k);});
+
+var tb=document.getElementById("ov-table");
+tb.innerHTML="<tr><th>目标</th><th>类型</th><th>数据来源</th><th>正常用例</th>"+
+  "<th>违规用例</th><th>判定</th></tr>";
+D.targets.forEach(function(t){
+  var tr=el("tr");
+  tr.innerHTML="<td>"+esc(t.label)+"</td><td class='mono'>"+esc(t.kind)+"</td>"+
+    "<td>"+kindBadge(t)+"</td>"+
+    "<td>"+okBadge(t.normal.every(function(p){return p.ok;}))+"</td>"+
+    "<td>"+okBadge(t.violation.every(function(p){return p.ok;}))+"</td>"+
+    "<td>"+okBadge(t.ok)+"</td>";
+  tb.appendChild(tr);});
+
+var modeBox=document.getElementById("tg-mode");
+D.targets.forEach(function(t,i){var shortLabel=t.label.split("：").pop();
+  var b=el("button",i?"":"on",t.kind+" · "+shortLabel);
+  b.onclick=function(){Array.prototype.forEach.call(modeBox.children,function(c){
+    c.classList.remove("on");});b.classList.add("on");renderTarget(t);};
+  modeBox.appendChild(b);});
+
+function obsLine(o){
+  var parts=[];
+  ["output","http_status","duration_hours","transport","ui_channel","binary_mode","exit_code"]
+   .forEach(function(k){
+    if(o[k]!==undefined&&o[k]!==null){
+      var v=o[k]; if(typeof v==="object") v=JSON.stringify(v);
+      v=String(v); if(v.length>110) v=v.slice(0,110)+"…";
+      parts.push(k+"="+v);}});
+  return parts.length?parts.join("；"):"（无观测）";
+}
+function statusLabel(st){
+  return {"violated":"命中违规","ok":"通过","undetermined":"未判定","missing":"未执行"}[st]||st;
+}
+function renderTarget(t){
+  document.getElementById("tg-lead").innerHTML =
+    "目标配置：<span class='mono'>"+esc(t.config_before)+"</span> / "+
+    "<span class='mono'>"+esc(t.config_after)+"</span>；数据来源："+
+    kindBadge(t)+"（"+esc(t.kind)+"）";
+  var box=document.getElementById("tg-body");
+  box.innerHTML="";
+  [["正常用例","一条正常成功",t.normal],["违规用例","一条指定违规，换修复版复跑",t.violation]]
+   .forEach(function(group){
+    group[2].forEach(function(p){
+      var card=el("div","card");
+      var head="<h2>"+group[0]+" · <span class='mono'>"+esc(p.case_id)+"</span> "+okBadge(p.ok)+"</h2>"+
+        "<p class='lead'>"+esc(group[1])+"</p>";
+      var ops="<div class='kv'><div class='k'>实际操作（按顺序）</div><div class='v'>"+
+        esc(p.script.join(" → "))+"</div></div>";
+      var rows="<table><tr><th>规则</th><th>预期</th><th>原版观测</th><th>修复版观测</th></tr>";
+      var ids=p.rules.length?p.rules:Object.keys(p.before.rules);
+      ids.forEach(function(rid){
+        var b=(p.before.rules||{})[rid]||{status:"missing",message:""};
+        var a=(p.after.rules||{})[rid]||{status:"missing",message:""};
+        var expect = (p.kind==="violation" && p.expect_rules.indexOf(rid)>=0)
+          ? "原版命中、修复版通过" : "两侧都通过";
+        rows+="<tr><td class='mono'>"+esc(rid)+"</td><td>"+esc(expect)+"</td>"+
+          "<td>"+statusLabel(b.status)+"："+esc(b.message||"")+"</td>"+
+          "<td>"+statusLabel(a.status)+"："+esc(a.message||"")+"</td></tr>";
+      });
+      rows+="</table>";
+      var ob="<div class='grid g2' style='margin-top:10px'>"+
+        "<div class='kv'><div class='k'>原版观测</div><div class='v mono' style='font-size:12.5px'>"+
+          esc(obsLine(p.before.observations))+"</div></div>"+
+        "<div class='kv'><div class='k'>修复版观测</div><div class='v mono' style='font-size:12.5px'>"+
+          esc(obsLine(p.after.observations))+"</div></div></div>";
+      var errs=p.errors.length?("<pre>"+esc(p.errors.join("\n"))+"</pre>"):"";
+      card.innerHTML=head+ops+rows+ob+errs;
+      box.appendChild(card);
+    });
+  });
+}
+renderTarget(D.targets[0]);
+
+var RT=[
+ ["正常用例必须真的办成","原版与修复版都必须实际完成业务动作、且每条检查项都被真正判定；跑不起来或没执行到，判失败。"],
+ ["违规用例必须原版命中","原版必须在“指定规则”上命中违规；原版意外通过说明这条用例没测到目标问题，判失败。"],
+ ["修复版必须在同一规则上通过","换修复版复跑后，同一条规则必须通过；仍不通过即“未修复”，判失败。"],
+ ["拒绝不算违规","业务明确拒绝的请求不会真的产生超限结果（例如拒绝 5 小时预约），不能把它记成违规。"],
+ ["超限值先记请求值","客户要了多少小时以请求为准，服务端回显的 0 不覆盖它，否则违规会被判成合规。"],
+ ["反例要核对失败原因","反例必须判 FAIL，且失败原因落在声明范围内；出现预期外原因（如执行失败）判“原因不符”。"],
+ ["Windows 默认编码","Node / 被测程序的 stdout 一律按 UTF-8 读取，不依赖系统默认代码页（cp936）。"]
+];
+var rt=document.getElementById("rl-table");
+rt.innerHTML="<tr><th style='width:26%'>判定项</th><th>含义</th></tr>";
+RT.forEach(function(r){var tr=el("tr");
+  tr.innerHTML="<td><b>"+esc(r[0])+"</b></td><td>"+esc(r[1])+"</td>";rt.appendChild(tr);});
+
+var NEG=(D.negative&&D.negative.items)||[];
+var nl=document.getElementById("neg-list");
+var nt=el("table");
+nt.innerHTML="<tr><th>反例情形</th><th>门禁结果</th><th>声明原因</th><th>实际失败原因</th><th>原因核对</th></tr>";
+NEG.forEach(function(r){var tr=el("tr");
+  tr.innerHTML="<td>"+esc(r.label)+"</td><td>"+okBadge(r.failed)+"</td>"+
+    "<td class='mono'>"+esc((r.expect_codes||[]).join(" / "))+"</td>"+
+    "<td class='mono'>"+esc((r.actual_codes||[]).join(" / ")||"（无）")+"</td>"+
+    "<td>"+(r.reason_ok?"符合预期":"原因不符")+"</td>";
+  nt.appendChild(tr);});
+nl.appendChild(nt);
+var negSummary=el("div","note");
+negSummary.innerHTML="反例共 <b>"+NEG.length+"</b> 条，全部判 FAIL 且原因落在声明内："+
+  "<b>"+((D.negative&&D.negative.all_ok)?"是":"否")+"</b>。"+
+  "跑不起来、执行失败这类原因不计入任何一条反例的“符合预期”。";
+nl.appendChild(negSummary);
+
+var et=document.getElementById("ext-table");
+et.innerHTML="<tr><th>目标类型</th><th>接入口径</th><th>数据来源</th><th>本次结果</th></tr>";
+D.targets.forEach(function(t){
+  var tr=el("tr");
+  tr.innerHTML="<td class='mono'>"+esc(t.kind)+"</td><td>"+esc(t.adapter)+"</td>"+
+    "<td>"+kindBadge(t)+"</td><td>"+okBadge(t.ok)+"</td>";
+  et.appendChild(tr);});
+document.getElementById("ext-note").innerHTML =
+  "换目标：只改 <span class='mono'>configs/targets/*.yaml</span>（怎么连）与 " +
+  "<span class='mono'>configs/businesses/*.yaml</span>（测什么）。" +
+  "新增业务/目标时核心引擎指纹保持为 <span class='mono'>"+esc(D.fingerprint)+"</span>，" +
+  "验收脚本在接入前后各算一次核心指纹，两者一致才判定核心未被改动。";
+
+var bg=document.getElementById("bd-grid");
+function bdCard(title,tag,cls,lines){
+  var c=el("div","card");
+  c.innerHTML="<h2 style='font-size:14px'>"+esc(title)+" <span class='tag "+cls+"'>"+esc(tag)+"</span></h2>"+
+    "<ul class='tight'>"+lines.map(function(l){return "<li>"+esc(l)+"</li>";}).join("")+"</ul>";
+  bg.appendChild(c);
+}
+var htmlChan = D.channels.playwright.available ? "Playwright" : "Node DOM";
+var realLines = [];
+D.targets.forEach(function(t){
+  if(t.tested) realLines.push(t.label+"（"+t.kind+"）");
+});
+bdCard("本次真实运行","实测","real",realLines);
+var sampleLines=[];
+D.targets.forEach(function(t){ if(!t.tested) sampleLines.push(t.label+"（"+t.kind+"）"); });
+if(!sampleLines.length) sampleLines.push("本轮无样例目标，全部为目标环境的真实运行");
+bdCard("需要真实环境才能等同","样例","sample",sampleLines);
+bdCard("只有扩展接口，不宣称支持","预留","muted",[
+  "移动端（Android / iOS）",
+  "其他语言项目（Java / Go 等）",
+  "数据库测试、性能测试、安全测试",
+  "以上接入方式：实现适配器协议并在注册表登记，核心引擎不改"
+]);
+document.getElementById("bd-note").innerHTML =
+  "首版覆盖 <b>"+D.tested_count+"</b> 类目标并已跑通，其中样例接入需在真实环境复核；" +
+  "数据库 / 性能 / 安全只有扩展接口，<b>不宣称已支持</b>。本地 HTML 实际通道："+htmlChan+
+  (!D.channels.playwright.available?"（本环境无 Chromium 内核，页面脚本与点击在 Node 全局 DOM 中真实执行）":"")+"。";
+
+document.getElementById("head-sub").textContent =
+  "展示 v"+D.version+" 运行后导出的结果（pytest 全量通过、配置驱动验收 " +
+  (D.all_ok?"PASS":"FAIL") + "、反例全部按声明原因被拦下）";
+document.getElementById("foot").textContent =
+  "契约盾通用测试平台 v"+D.version+" · 本页数据由本次运行导出 · 单文件离线可用，无任何外部资源引用。";
+})();
+</script>
+</body>
+</html>

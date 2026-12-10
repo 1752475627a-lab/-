@@ -1,0 +1,21 @@
+kind: http_service
+subject_id: repair-api-fixed
+name: 现场新业务：设备报修受理 API（修复版）
+adapter: http_service
+tested: true
+server_module: subjects/repair/repair_api_fixed.py
+notes: 修复版只换 variant 补丁（受理范围 + 服务时段），请求映射与用例全部复用。
+requests:
+  report: {route: /report, body: {device_id: "", user_id: "", hour: 0, logged_in: true}}
+bindings:
+  report: {device_id: device, user_id: user, hour: hour}
+fields:
+  ok: {to: accept_ok, ok_value: "1", fail_value: "0", if: granted_hour}
+  hour: {to: granted_hour}
+variant:
+  - replace: "        # 原版缺陷 1：不校验受理范围\n        # 原版缺陷 2：不校验服务时段\n"
+    with: "        if not device.startswith(('PR-', 'AC-')):\n            return self._send(422, {'ok': False, 'reason': '设备 %s 不在受理范围' % device})\n        if not (SERVICE_HOURS['from'] <= hour <= SERVICE_HOURS['to']):\n            return self._send(422, {'ok': False, 'reason': '上门时间 %d 点不在 8~17 点服务时段内' % hour})\n"
+op_aliases: {verify: verify_user, report_fault: report, login: verify_user}
+op_map:
+  - {op: verify_user, match: [登录]}
+  - {op: report, match: [报修]}

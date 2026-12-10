@@ -6,4 +6,4 @@ normal:
   - cases/library_normal.yaml
 violation:
   - cases/library_violation.yaml
-facts: samples.library_facts
+facts: contract_shield.samples.library_rules.library_facts

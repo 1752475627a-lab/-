@@ -50,7 +50,8 @@ def room_rules() -> RuleBook:
     book = RuleBook()
     book.add(make_rule("预约时长不超过4小时", "max_days", target="duration_hours",
                        expected="4", rule_id="rule_duration_cap",
-                       severity="high", strict=True))
+                       severity="high", strict=True,
+                       notes="只约束真的办成的预约；被业务明确拒绝的请求不构成超时预约"))
     book.add(make_rule("预约前必须登录", "before",
                        target="book_room before verify_user",
                        rule_id="rule_login_first", severity="high", strict=True))
